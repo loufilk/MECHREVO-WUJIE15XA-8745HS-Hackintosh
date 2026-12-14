@@ -138,14 +138,16 @@ def cache_controller(ctl, mib):
 def resources(free_disk_gib):
     if shutil.disk_usage(".").free < free_disk_gib * GiB:
         raise OSError(f"Allow {free_disk_gib} GiB free on the VM volume")
-    # MEMORYSTATUSEX, with ullAvailPhys at byte offset 16.
+    # Check both available physical RAM and commit headroom for the process.
     status = ctypes.create_string_buffer(64)
     ctypes.c_uint32.from_buffer(status).value = len(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(status):
         raise ctypes.WinError()
     extra = max(0, int(os.environ.get("REIMS_CTL_TCG_CACHE_MIB", "1024")) - 1024)
-    if ctypes.c_uint64.from_buffer(status, 16).value < 10 * GiB + extra * 2**20:
-        raise OSError(f"Allow {10 + extra / 1024:g} GiB free RAM for the VM and host overhead")
+    available = ctypes.c_uint64.from_buffer(status, 16).value
+    commit = ctypes.c_uint64.from_buffer(status, 32).value
+    if min(available, commit) < 10 * GiB + extra * 2**20:
+        raise OSError(f"Allow {10 + extra / 1024:g} GiB free RAM and commit for the VM and host overhead")
 
 
 def create(ctl, restore):

@@ -11,6 +11,23 @@ import reims27 as lab
 import viewer
 
 
+class MemoryTests(unittest.TestCase):
+    def test_commit_headroom_is_independent_of_physical_ram(self):
+        def snapshot(buf):
+            lab.ctypes.c_uint64.from_buffer(buf, 16).value = 16 * lab.GiB
+            lab.ctypes.c_uint64.from_buffer(buf, 32).value = commit * lab.GiB
+            return True
+
+        with patch.object(lab.ctypes, "windll", create=True) as win, \
+                patch.dict(lab.os.environ, REIMS_CTL_TCG_CACHE_MIB="1024"):
+            win.kernel32.GlobalMemoryStatusEx.side_effect = snapshot
+            commit = 2
+            with self.assertRaisesRegex(OSError, "commit"):
+                lab.resources(0)
+            commit = 12
+            lab.resources(0)
+
+
 class Download(unittest.TestCase):
     def test_resume_rechecks_ranges_and_tail(self):
         payload = b"abcdefghi"

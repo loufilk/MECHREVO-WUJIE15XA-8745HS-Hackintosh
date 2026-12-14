@@ -29,6 +29,7 @@ static Ref sym(const char *name) {
 API(Ref,CFRetain,Ref);
 API(void,CFRelease,Ref);
 API(Ref,CFNumberCreate,Ref,int,const void *);
+API(Ref,CFDictionaryCreate,Ref,const Ref *,const Ref *,long,Ref,Ref);
 API(unsigned char,CFBooleanGetValue,Ref);
 API(Status,CVPixelBufferCreate,Ref,size_t,size_t,U,Ref,Ref *);
 API(Status,CVPixelBufferLockBaseAddress,Ref,uint64_t);
@@ -58,6 +59,7 @@ static void init(void){
         if(!dlopen(path,RTLD_NOW|RTLD_GLOBAL)){ fprintf(stderr,"%s\n",dlerror()); exit(2); }
     }
     GET(CFRetain); GET(CFRelease); GET(CFNumberCreate); GET(CFBooleanGetValue);
+    GET(CFDictionaryCreate);
     GET(CVPixelBufferCreate); GET(CVPixelBufferLockBaseAddress); GET(CVPixelBufferUnlockBaseAddress);
     GET(CVPixelBufferGetBytesPerRowOfPlane); GET(CVPixelBufferGetBaseAddressOfPlane);
     GET(CVPixelBufferGetWidth); GET(CVPixelBufferGetHeight);
@@ -122,17 +124,33 @@ static int cmp(const void *a,const void *b){
     return (aa>bb)-(aa<bb);
 }
 int main(int argc,char **argv){
-    if(argc!=2 || (strcmp(argv[1],"720") && strcmp(argv[1],"1080"))) return 1;
+    if((argc!=2 && argc!=3) || (strcmp(argv[1],"720") && strcmp(argv[1],"1080"))) return 1;
+    const char *mode=argc==3 ? argv[2] : "auto";
+    int required=!strcmp(mode,"hardware"), bounded=!strcmp(mode,"bounded");
+    int drain=!strcmp(mode,"drain");
+    if(!required && !bounded && !drain && strcmp(mode,"auto")) return 1;
     int h=atoi(argv[1]), w=h*16/9;
     init();
     Ref enc=NULL,dec=NULL;
     Frame f[COUNT]={0};
-    CHECK(VTCompressionSessionCreate(NULL,w,h,0x61766331,NULL,NULL,NULL,encoded,NULL,&enc)); // avc1
+    printf("mode=%s height=%d\n",mode,h);
+    Ref spec=NULL;
+    if(required){
+        Ref key=KEY(kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder);
+        Ref yes=KEY(kCFBooleanTrue);
+        spec=CFDictionaryCreate(NULL,&key,&yes,1,sym("kCFTypeDictionaryKeyCallBacks"),
+                                sym("kCFTypeDictionaryValueCallBacks"));
+        if(!spec) return 7;
+    }
+    Status created=VTCompressionSessionCreate(NULL,w,h,0x61766331,spec,NULL,NULL,encoded,NULL,&enc);
+    if(spec) CFRelease(spec);
+    if(created){ printf("create_status=%d\n",created); return 8; }
     CHECK(VTSessionSetProperty(enc,KEY(kVTCompressionPropertyKey_RealTime),KEY(kCFBooleanTrue)));
     CHECK(VTSessionSetProperty(enc,KEY(kVTCompressionPropertyKey_AllowFrameReordering),KEY(kCFBooleanFalse)));
     number(enc,KEY(kVTCompressionPropertyKey_ExpectedFrameRate),FPS);
     number(enc,KEY(kVTCompressionPropertyKey_AverageBitRate),h==720 ? 2500000 : 4500000);
     number(enc,KEY(kVTCompressionPropertyKey_MaxKeyFrameInterval),60);
+    if(bounded) number(enc,KEY(kVTCompressionPropertyKey_MaxFrameDelayCount),0);
     double start=now();
     for(int i=0;i<COUNT;i++){
         f[i].scheduled=start+1000.*i/FPS;
@@ -142,6 +160,7 @@ int main(int argc,char **argv){
         f[i].sent=now();
         CHECK(VTCompressionSessionEncodeFrame(enc,p,(Time){i,FPS,1,0},(Time){1,FPS,1,0},NULL,&f[i],NULL));
         CFRelease(p);
+        if(drain) CHECK(VTCompressionSessionCompleteFrames(enc,(Time){i,FPS,1,0}));
     }
     CHECK(VTCompressionSessionCompleteFrames(enc,(Time){0}));
     double elapsed=now()-start, latency[COUNT];

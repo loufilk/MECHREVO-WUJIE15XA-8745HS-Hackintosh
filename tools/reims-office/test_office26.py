@@ -16,6 +16,19 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ctl.verify_command(" -accel tcg,thread=multi ")
 
+    def test_output_only(self):
+        self.assertEqual(ctl.start_flags(True, True), ["--headless"])
+        self.assertEqual(ctl.start_flags(False, True), [])
+        args = ctl.start_flags(False, False)
+        self.assertEqual(len(args), 1)
+        self.assertIn("input-streams=0", args[0])
+        self.assertIn("in.voices=0", args[0])
+        command = " -accel whpx,nested-virt=off " + args[0]
+        ctl.verify_command(command)
+        for extra in [" input-streams=1", " in.voices=2", " hda-duplex", " driver=host_device"]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                ctl.verify_command(command + extra)
+
     def test_memory_headroom(self):
         ctl.capacity(12400,10400,17000,8192)
         for params in [(9300,11500,20000),(14000,4000,21000),(13000,11000,11000)]:
@@ -41,6 +54,7 @@ class LaunchTests(unittest.TestCase):
                 (directory/f).touch()
             ctl.validate(cfg,directory)
             for extra in [dict(disk="../disk.qcow2"),dict(extra_args=["-drive"]),
+                          dict(host_disks=["host"]),dict(audio=dict(enabled=True)),
                           dict(q35=dict(q,installer="installer.img")),
                           dict(profile="vmapple-arm64"),dict(disk_format="raw")]:
                 with self.assertRaises(ValueError):

@@ -47,7 +47,8 @@ def build(staging,image):
     with image.open("xb") as dest:
         dest.truncate(size)
     fat=PyFat()
-    fat.mkfs(str(image),fat_type=PyFat.FAT_TYPE_FAT16,size=size,label="OFFICETEST")
+    # pyfatfs stores the volume directory entry using a short name.
+    fat.mkfs(str(image),fat_type=PyFat.FAT_TYPE_FAT16,size=size,label="OFFICETE")
     fat.close()
     with PyFatFS(str(image)) as disk:
         for name,data in files.items():

@@ -14,9 +14,11 @@ trap '/bin/rm -f "$stage/METALCHK" "$stage/MEETING"; /bin/rmdir "$stage"' EXIT
     "$stage/METALCHK" draw
     echo "draw_exit=$?"
     /bin/date -u
-    for h in 720 1080; do
-        "$stage/MEETING" "$h"
-        echo "meeting_${h}_exit=$?"
+    for mode in hardware auto bounded drain; do
+        for h in 720 1080; do
+            "$stage/MEETING" "$h" "$mode"
+            echo "meeting_${mode}_${h}_exit=$?"
+        done
     done
     /bin/date -u
     LC_ALL=C /usr/sbin/system_profiler SPDisplaysDataType | /usr/bin/grep -Ei 'Metal|Radeon|Reims|VRAM|Chipset Model|Resolution:|GPU|显存|分辨率'

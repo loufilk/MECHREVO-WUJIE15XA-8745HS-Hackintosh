@@ -55,6 +55,8 @@ def stage(archive, target, metal=None):
     verify(va, VA_HASH)
     verify(enc, ENC_HASH)
     shutil.copyfile(Path(__file__).with_name("win_h264.rs"), gfx/"vaapi/win_h264.rs")
+    shutil.copyfile(Path(__file__).with_name("win_h264_test.rs"),
+                    gfx/"vaapi/encode/win_h264_test.rs")
     change(va, [
         ('mod encode;', 'mod encode;\n#[cfg(windows)]\nmod win_h264;'),
         ('        encodes: false,', '        encodes: win_h264::requested(),'),
@@ -73,6 +75,10 @@ use reims_vgpu_video::vaapi::encoder_support;'''),
          '/// decoded into its cache ([\u0060CachedReferences::Apart\u0060]). Opt-in H.264 uses CPU uploads. rt imports'),
     ])
     change(enc, [
+        ('    #[cfg(test)]\n    #[cfg(unix)]\n    fn finish_from_host(',
+         '    #[cfg(test)]\n    #[cfg(any(unix, windows))]\n    fn finish_from_host('),
+        ('#[cfg(test)]\n#[cfg(unix)]\nmod tests;',
+         '#[cfg(all(test, windows))]\nmod win_h264_test;\n\n#[cfg(test)]\n#[cfg(unix)]\nmod tests;'),
         ('    quality_said: bool,\n    /// The makes', '''    quality_said: bool,
     #[cfg(windows)]
     _timer: Option<super::win_h264::Timer>,

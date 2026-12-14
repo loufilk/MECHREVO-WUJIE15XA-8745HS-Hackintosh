@@ -30,6 +30,7 @@ python -B "$tool/probe.py" a1 --work $w
 python -B "$tool/probe.py" b1 --work $w --fine
 python -B "$tool/probe.py" b2 --work $w --fine
 python -B "$tool/probe.py" a2 --work $w
+python -B "$tool/probe.py" wrapper1 --work $w --annex
 ```
 
 ## 本机实测
@@ -44,3 +45,11 @@ Windows 11、Ryzen 7 H 255、780M、Mesa D3D12 26.3.2。后端列出 H.264、HEV
 | A2 默认 | 64.49 | 16.000 | 62.27 | 15.960 | 117.841 |
 
 安装器同时运行，第一次默认组使用加入计时开关前的基准程序。4 轮 × 3 配置 × 2 尺寸 × 180 帧均通过，最大亮度误差 1。B1 的 1080p Constrained Baseline 最慢帧仍为 105.389 ms。重构后主程序与补丁共用同一计时和筛选模块，在库构建期间复核 1080p High 为 209.33 帧/秒，P95 5.775 ms，最慢 70.311 ms。不能将峰值吞吐等同于端到端低延迟或生产稳定性。
+
+## 集成和出错恢复
+
+`--annex` 在固定源码的 reims-vgpu 库内运行带 testkit 的 Windows 测试。它走实际 VaEncoder 会话、主机内存上传和 Annex B 封装，绕过来宾设备和 QEMU。启用之前先检测显卡和 DLL。复现时建议先将实验机正常关机，给 Rust 编译和链接留出内存。
+
+本机 MSVC release 库构建成功。集成测试以固定量化参数验证 720p 与 1080p 下的 Constrained Baseline、Main、High。每组送 61 帧，第 5 帧仅提供 16 字节输出空间。所有组均报告该帧溢出，并在下一帧重新给出关键帧和参数集。六路码流均由独立解码器读回 60 帧，共 360 帧。每帧检查尺寸、格式、错误标记和 12 个亮度点，最大采样误差 2。再次通过 probe.py 入口复核，结果一致。样本、临时选卡标识和二进制文件不提交。
+
+日用入口仍使用上游发行版。还需要将同版 QEMU 与修改后的库链接，在备用虚拟机中测试来宾协商，特别是硬件编码强制模式、码率控制、颜色和断流恢复。

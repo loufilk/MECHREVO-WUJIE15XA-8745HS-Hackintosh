@@ -22,6 +22,11 @@ HASHES = {
 }
 MIB = 1024**2
 TOOL = Path(__file__).resolve().parent
+# Keep the upstream q35 output slots. No capture device or physical USB forwarding.
+PLAYBACK = ("-audiodev dsound,id=snd0,in.voices=0 "
+            "-device virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1,input-streams=0 "
+            "-device ich9-intel-hda,id=hda,addr=0x1b "
+            "-device hda-output,bus=hda.0,audiodev=snd0")
 
 
 def local(root, relative):
@@ -67,8 +72,10 @@ def validate(config, directory):
     q = config["q35"]
     if q.get("installer"):
         raise ValueError("Installer attached. Finish installation and eject it before daily use.")
-    if config.get("extra_args") or config.get("env") or config.get("usb"):
+    if any(config.get(k) for k in ("extra_args", "env", "usb", "host_disks")):
         raise ValueError("Review custom devices or environment before starting")
+    if config.get("audio", {}).get("enabled"):
+        raise ValueError("Keep stock two-way audio disabled for the playback-only lab")
     for rel, target in [(config["disk"], "disk.qcow2"), (q["opencore"], "opencore.qcow2"),
                         (q["firmware_code"], "OVMF_CODE.fd"), (q["firmware_vars"], "OVMF_VARS.fd")]:
         if rel != target or not local(directory, rel).is_file():
@@ -82,9 +89,17 @@ def verify_command(command):
     accelerators = re.findall(r"(?:^|\s)-accel\s+['\"]?([^'\"\s]+)", command)
     if accelerators != ["whpx,nested-virt=off"]:
         raise ValueError("Expected one WHPX accelerator, with no fallback")
-    if re.search(r"physicaldrive|hostfwd=|guestfwd=|usb-host|cache.no-flush=on|"
+    if re.search(r"physicaldrive|host_device|hostfwd=|guestfwd=|usb-host|cache.no-flush=on|"
+                 r"input-streams=[1-9]|in\.voices=[1-9]|hda-(?:duplex|micro)|id=audioin|"
                  r"cache=unsafe|id=installer,|\baccel=tcg\b", command, re.I):
         raise ValueError("Unexpected forwarding, unsafe disk settings or device")
+
+
+def start_flags(headless, silent):
+    flags = ["--headless"] if headless else []
+    if not silent:
+        flags.append("--extra-args=" + PLAYBACK)
+    return flags
 
 
 class Memory(ctypes.Structure):
@@ -111,6 +126,7 @@ def capacity(physical, commit, free_disk, guest):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=Path(r"D:\Reims-macOS27\work"))
+    parser.add_argument("--silent", action="store_true", help="Cold-start without sound devices")
     parser.add_argument("action", choices=["status", "check", "open", "headless", "view", "stop"])
     args = parser.parse_args()
     if sys.platform != "win32":
@@ -148,13 +164,15 @@ def main():
         if (other/"conf").is_dir():
             arm_env = env | {"REIMS_CTL_CONFIG_DIR":str(other/"conf"),
                              "REIMS_CTL_DATA_DIR":str(other/"data"),
+                             "XDG_CACHE_HOME":str(other/"cache"),
+                             "TEMP":str(other/"tmp"), "TMP":str(other/"tmp"),
                              "REIMS_CTL_QEMU":str(Path(env["REIMS_CTL_QEMU"]).with_name(
                                  "qemu-system-aarch64.exe"))}
             for arm in json.loads(call("list", "--json", capture=True, environment=arm_env)):
                 if arm["name"] == "arm27" and (arm["state"] != "stopped" or arm["pid"]):
                     raise ValueError("ARM lab is active. Shut it down normally first.")
         capacity(*resources(), shutil.disk_usage(root).free // MIB, config["memory_mib"])
-        flags = ["--headless"] if action == "headless" else []
+        flags = start_flags(action == "headless", args.silent)
         verify_command(call("command", NAME, *flags, capture=True))
         if action == "check":
             print("WHPX, NVMe, RAM and launch flags checked (no guest boot)")
