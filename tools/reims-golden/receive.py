@@ -12,11 +12,19 @@ from builder import WORK, lab
 def extract(fs, expected, directory):
     if not re.fullmatch('[0-9a-f]{64}',expected):
         raise ValueError('Use the sha256 digest displayed by the guest')
-    if fs.getsize('boot.sha256') > 128 or not 0 < fs.getsize('boot.tgz') < 96*2**20:
+    # macOS can store FAT short names in uppercase. PyFatFS looks them up literally.
+    entries = fs.listdir('/')
+    def one(name):
+        matches = [s for s in entries if s.isascii() and s.lower()==name]
+        if len(matches)!=1:
+            raise ValueError('Missing or ambiguous file '+name)
+        return matches[0]
+    checksum, archive = one('boot.sha256'), one('boot.tgz')
+    if fs.getsize(checksum) > 128 or not 0 < fs.getsize(archive) < 96*2**20:
         raise ValueError('Unexpected file size')
-    if fs.readbytes('boot.sha256').split() != [expected.encode(), b'boot.tgz']:
+    if fs.readbytes(checksum).split() != [expected.encode(), b'boot.tgz']:
         raise ValueError('Wrong transfer image')
-    data = fs.readbytes('boot.tgz')
+    data = fs.readbytes(archive)
     if sha256(data).hexdigest() != expected:
         raise ValueError('Failed digest check')
     dest = directory/('oc-'+str(time.time_ns())+'.tgz')

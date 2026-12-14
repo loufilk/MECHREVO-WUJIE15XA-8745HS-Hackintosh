@@ -158,6 +158,8 @@ class GoldenTests(unittest.TestCase):
                 archive.addfile(info,io.BytesIO(data))
         digest = hashlib.sha256(buf.getvalue()).hexdigest()
         files = {'boot.sha256':digest.encode()+b'  boot.tgz\n','boot.tgz':buf.getvalue()}
+        files['BOOT.TGZ'] = files.pop('boot.tgz')
+        fs.listdir.side_effect = lambda path:list(files)
         fs.getsize.side_effect = lambda name:len(files[name])
         fs.readbytes.side_effect = files.__getitem__
         with tempfile.TemporaryDirectory() as td:
@@ -166,7 +168,11 @@ class GoldenTests(unittest.TestCase):
                 receive.extract(fs,'0'*64,root)
             dest = receive.extract(fs,digest,root)
             self.assertEqual(dest.read_bytes(),buf.getvalue())
-            files['boot.tgz'] += b'damage'
+            files['boot.tgz'] = files['BOOT.TGZ']
+            with self.assertRaisesRegex(ValueError,'ambiguous'):
+                receive.extract(fs,digest,root)
+            del files['boot.tgz']
+            files['BOOT.TGZ'] += b'damage'
             with self.assertRaisesRegex(ValueError,'digest check'):
                 receive.extract(fs,digest,root)
             self.assertEqual(list(root.iterdir()),[dest])
