@@ -6,3 +6,12 @@ __pycache__/
 DSDT.aml
 DSDT.dsl
 *.private.plist
+*.ipsw
+*.ranges
+*.part
+*.pre-eacs
+/tools/reims-arm64/vm/
+/tools/reims-arm64/chain/
+/tools/reims-arm64/data/
+/tools/reims-arm64/conf/
+/tools/reims-arm64/*.log

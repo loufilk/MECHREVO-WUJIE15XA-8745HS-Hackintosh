@@ -1,4 +1,8 @@
-# MECHREVO X5HP4NAG / WUJIE15XA · macOS Tahoe 26
+# MECHREVO X5HP4NAG / WUJIE15XA · macOS 27 ARM64 VM 与 Tahoe 26 EFI
+
+**macOS 27.2.1 ARM64** 的 Windows 虚拟机实验见 [Reims-vGPU 实测、启动与复现](tools/reims-arm64/README.md)。这条路径使用独立虚拟盘、QEMU 和 Radeon 780M，无需安装下面的 EFI。镜像、虚拟机身份和本机日志均保留在仓库外。
+
+## macOS Tahoe 26 · x86-64 EFI
 
 **无界 15X Pro，Ryzen 7 H 255，Radeon 780M** 请从 [X5HP4NAG 构建和验证指南](tools/x5hp4nag/README.md) 开始。此分支加入了本机固件专用的触控板补丁、安装和加速两套配置、依赖校验与升级恢复工具。已在 Windows 上完成静态检查和 ACPI 模拟，尚未通过 macOS 真机验证。
 
