@@ -1,6 +1,6 @@
 # MECHREVO X5HP4NAG / WUJIE15XA · macOS 27 ARM64 VM 与 Tahoe 26 EFI
 
-**macOS 27.2.1 ARM64** 在 H 255 和 780M 的 Windows 宿主上已验证本地账户登录、设置助理的 GPU 活动和 1280×800 查看器加速，尚未完成访达和独立 Metal 应用验证。冷启动第 445 秒观察到欢迎画面。见 [Reims-vGPU 实测、快速恢复与复现](tools/reims-arm64/README.md)。这条路径使用独立虚拟盘和 QEMU，无需安装下面的 EFI。镜像、账户、虚拟机身份和本机日志均保留在仓库外。
+**macOS 27.2.1 ARM64** 在 H 255 和 780M 的 Windows 宿主上已进入访达，Metal 计算逐项通过，800×500 串行绘图实测 15.22 帧/秒。反复新开访达窗口仍需约 21 秒，暂不适合主力办公。详见 [桌面与图形实测](tools/reims-arm64/README.md) 和 [可选的 Reims 控制器源码改动与 TCG 压力测试](tools/reims-arm64/engine/README.md)。这条路径使用独立虚拟盘和 QEMU，无需安装下面的 EFI。镜像、账户、虚拟机身份和本机日志均保留在仓库外。
 
 ## macOS Tahoe 26 · x86-64 EFI
 

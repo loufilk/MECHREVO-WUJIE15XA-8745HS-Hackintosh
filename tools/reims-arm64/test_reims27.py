@@ -70,7 +70,7 @@ class Machine(unittest.TestCase):
         self.assertIs(obj.timer, obj.window.after.return_value)
 
     def test_viewer_period_accounts_for_decode_and_idle(self):
-        self.assertEqual(viewer.refresh_delay(40, 0.1), 45)
+        self.assertEqual(viewer.refresh_delay(40, 0.1), 10)
         self.assertEqual(viewer.refresh_delay(40, 3), 125)
         self.assertEqual(viewer.refresh_delay(40, 10), 410)
         self.assertEqual(viewer.refresh_delay(500, 1), 8)
@@ -89,6 +89,20 @@ class Machine(unittest.TestCase):
                     self.assertEqual(viewer.frame_path(directory).suffix, ".png")
             else:
                 self.assertEqual(viewer.frame_path(directory).suffix, ".png")
+
+    def test_changed_rows(self):
+        old = viewer.HEADER + bytes(800 * viewer.PITCH)
+        self.assertEqual(viewer.changed_rows(None, old), (0, old))
+        self.assertIsNone(viewer.changed_rows(old, old))
+        frame = bytearray(old)
+        frame[len(viewer.HEADER) + 600 * viewer.PITCH] = 255
+        y, delta = viewer.changed_rows(old, bytes(frame))
+        self.assertEqual(y, 600)
+        self.assertEqual(delta, b"P6\n1280 1\n255\n\xff" + bytes(viewer.PITCH-1))
+        frame[len(viewer.HEADER)] = frame[-1] = 255
+        self.assertEqual(viewer.changed_rows(old, bytes(frame)), (0, frame))
+        with self.assertRaises(ValueError):
+            viewer.changed_rows(old, b"wrong header")
 
     def test_pause_and_wake_are_bound_to_same_process(self):
         live = {"pid": 11, "state": "running", "headless": True}
@@ -217,6 +231,26 @@ class Machine(unittest.TestCase):
                     command.replace("tcg,thread=multi", "whpx"), command + " hostfwd=tcp::22-:22"]:
             with self.assertRaises(ValueError):
                 lab.check_command(bad)
+
+    def test_cache_change_must_preserve_firmware_and_only_touch_one_option(self):
+        stock = ("# version A\nqemu-system-aarch64.exe -machine vmapple,uuid=0x1 "
+                 "-accel tcg,thread=multi -object memory-backend-ram,share=on "
+                 "-device reims-graphics-pci -device loader,file=Config-one.cpio")
+        new = stock.replace("version A", "version B").replace("multi", "multi,tb-size=1536")
+        lab.verify_cache_command(stock, new, 1536)
+        for bad in (stock, new.replace("one.cpio", "two.cpio"), new + " -accel tcg",
+                    new.replace("1536", "2048"), new + " hostfwd=tcp::22-:22"):
+            with self.assertRaises(ValueError):
+                lab.verify_cache_command(stock, bad, 1536)
+
+    def test_cache_controller_requires_local_digest_before_execution(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "invoke") as run:
+            exe = Path(temp) / "reims-ctl-cache.exe"
+            exe.write_bytes(b"changed")
+            exe.with_suffix(".sha256").write_text("0"*64)
+            with self.assertRaises(ValueError):
+                lab.cache_controller(Path(temp) / "reims-ctl.exe", 1536)
+            run.assert_not_called()
 
     def test_foreign_vm_is_rejected(self):
         with patch.object(lab, "invoke", return_value='[{"name":"arm27","dir":"somewhere_else"}]'):

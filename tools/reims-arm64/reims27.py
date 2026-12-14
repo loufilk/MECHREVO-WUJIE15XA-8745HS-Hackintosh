@@ -109,6 +109,32 @@ def check_command(command):
         raise ValueError("Unexpected SSH/port forwarding or guest architecture")
 
 
+def verify_cache_command(stock, candidate, mib):
+    """Permit just one difference in the generated invocation, including firmware."""
+    def body(text):
+        return [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    check_command(stock)
+    check_command(candidate)
+    base = "tcg,thread=multi"
+    if mib not in (1024, 1536, 2048) or stock.count(base) != 1 or "tb-size=" in stock:
+        raise ValueError("Unexpected base accelerator or cache size")
+    if body(stock.replace(base, f"{base},tb-size={mib}")) != body(candidate):
+        raise ValueError("The alternate controller changed more than the TCG cache")
+
+
+def cache_controller(ctl, mib):
+    tuned = ctl.with_name("reims-ctl-cache.exe")
+    stamp = tuned.with_suffix(".sha256")
+    if not stamp.is_file() or not tuned.is_file() or (
+            fetch.checksum(tuned) != stamp.read_text(encoding="ascii").strip().lower()):
+        raise ValueError("Build and verify the local cache controller first")
+    args = ("command", NAME, "--headless")
+    stock = invoke(ctl, *args, capture=True)
+    os.environ["REIMS_CTL_TCG_CACHE_MIB"] = str(mib)
+    verify_cache_command(stock, invoke(tuned, *args, capture=True), mib)
+    return tuned
+
+
 def resources(free_disk_gib):
     if shutil.disk_usage(".").free < free_disk_gib * GiB:
         raise OSError(f"Allow {free_disk_gib} GiB free on the VM volume")
@@ -117,8 +143,9 @@ def resources(free_disk_gib):
     ctypes.c_uint32.from_buffer(status).value = len(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(status):
         raise ctypes.WinError()
-    if ctypes.c_uint64.from_buffer(status, 16).value < 10 * GiB:
-        raise OSError("Free 10 GiB RAM for the 8 GiB guest and host overhead")
+    extra = max(0, int(os.environ.get("REIMS_CTL_TCG_CACHE_MIB", "1024")) - 1024)
+    if ctypes.c_uint64.from_buffer(status, 16).value < 10 * GiB + extra * 2**20:
+        raise OSError(f"Allow {10 + extra / 1024:g} GiB free RAM for the VM and host overhead")
 
 
 def create(ctl, restore):
@@ -224,11 +251,13 @@ def open_view(ctl, probe=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tcg-cache-mib", type=int, choices=(1024, 1536, 2048),
+                        help="Cold start with the locally built Windows ARM64 controller")
     parser.add_argument("--root", type=Path, default=Path(r"D:\Reims-macOS27\work\reims"))
     parser.add_argument("action", choices=["prepare", "download", "create", "first-boot",
                                           "finish-eacs", "start", "status", "stop", "check",
                                           "bootstrap", "start-headless", "view", "open", "probe",
-                                          "park", "wake"])
+                                          "park", "wake", "check-cache"])
     args = parser.parse_args()
     if sys.platform != "win32" or sys.version_info < (3, 11):
         parser.error("Requires Windows and Python 3.11+")
@@ -236,6 +265,21 @@ def main():
     action = args.action
     ctl = bin_dir / "reims-ctl.exe"
     restore = bin_dir / "reims-restore.exe"
+    os.environ.pop("REIMS_CTL_TCG_CACHE_MIB", None)
+    if action == "check-cache":
+        mib = args.tcg_cache_mib or 1536
+        cache_controller(ctl, mib)
+        print(f"Command parity OK: only the ARM64 TCG cache changes to {mib} MiB. No launch.")
+        return
+    if args.tcg_cache_mib:
+        if action not in ("open", "start-headless"):
+            parser.error("--tcg-cache-mib requires open, start-headless or check-cache")
+        current = state(ctl)
+        if current and current["state"] == "running" and action == "open":
+            print("Reconnecting. Cache size cannot change until a cold start.", flush=True)
+        else:
+            require_stopped(current)
+            ctl = cache_controller(ctl, args.tcg_cache_mib)
     if action == "download":
         fetch.download()
         return

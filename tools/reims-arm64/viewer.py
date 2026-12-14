@@ -98,8 +98,37 @@ def frame_path(directory):
 
 def refresh_delay(elapsed_ms, idle_s):
     # Include the actual capture + Tk decode in each period.
-    period = 85 if idle_s < 3 else 165 if idle_s < 10 else 450
+    period = 50 if idle_s < 3 else 165 if idle_s < 10 else 450
     return max(8, int(period - elapsed_ms))
+
+
+HEADER = b"P6\n1280 800\n255\n"
+PITCH = 1280 * 3
+
+
+def changed_rows(previous, current):
+    """Only send changed scanlines to Tk. Fall back on other QMP layouts."""
+    if len(current) != len(HEADER) + PITCH * 800 or not current.startswith(HEADER):
+        raise ValueError("Unexpected PPM layout")
+    if previous is None:
+        return 0, current
+    if current == previous:
+        return None
+    top, end = 0, 800
+    while top < end:
+        pos = len(HEADER) + top * PITCH
+        if previous[pos:pos + PITCH] != current[pos:pos + PITCH]:
+            break
+        top += 1
+    while end > top:
+        pos = len(HEADER) + (end-1) * PITCH
+        if previous[pos:pos + PITCH] != current[pos:pos + PITCH]:
+            break
+        end -= 1
+    if top == 0 and end == 800:
+        return 0, current
+    data = current[len(HEADER) + top * PITCH:len(HEADER) + end * PITCH]
+    return top, f"P6\n1280 {end-top}\n255\n".encode("ascii") + data
 
 
 class Viewer:
@@ -108,6 +137,10 @@ class Viewer:
         self.held, self.buttons = set(), set()
         self.pending = None
         self.timer = None
+        self.previous = None
+        self.image = None
+        self.last_change = 0
+        self.partial = path.suffix == ".ppm"
         self.last_input = time.perf_counter()
         self.label = tk.Label(window, bd=0, highlightthickness=0, bg="black")
         self.label.pack()
@@ -123,8 +156,27 @@ class Viewer:
         window.bind("<FocusOut>", self.release)
 
     def paint(self):
-        self.image = self.display.frame(self.path)
-        self.label.configure(image=self.image)
+        if self.partial:
+            self.display.request("screendump", device="gfx", head=0,
+                                 filename=str(self.path), format="ppm")
+            data = self.path.read_bytes()
+            try:
+                patch = changed_rows(self.previous, data)
+                if patch is None:
+                    return
+                y, payload = patch
+                if self.image is None:
+                    self.image = tk.PhotoImage(width=1280, height=800)
+                    self.label.configure(image=self.image)
+                self.image.tk.call(self.image.name, "put", payload, "-format", "ppm", "-to", 0, y)
+                self.previous = data
+                self.last_change = time.perf_counter()
+            except (ValueError, tk.TclError):
+                self.partial = False
+                self.previous = None
+        if not self.partial:
+            self.image = self.display.frame(self.path)
+            self.label.configure(image=self.image)
         self.window.update_idletasks()
 
     def tick(self):
@@ -137,7 +189,9 @@ class Viewer:
             if self.window.state() == "normal":
                 self.paint()
             now = time.perf_counter()
-            delay = refresh_delay((now - started) * 1000, now - self.last_input)
+            # Keep up with animation even when the pointer is still.
+            idle = 0 if now - self.last_change < .36 else now - self.last_input
+            delay = refresh_delay((now - started) * 1000, idle)
             self.timer = self.window.after(delay, self.tick)
         except (OSError, ValueError, tk.TclError):
             self.window.title("Reims • disconnected — check VM status")
@@ -207,5 +261,5 @@ def run(name, probe=False):
             viewer.close()
             return
         window.deiconify()
-        viewer.timer = window.after(85, viewer.tick)
+        viewer.timer = window.after(50, viewer.tick)
         window.mainloop()

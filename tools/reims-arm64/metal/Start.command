@@ -10,16 +10,18 @@ trap '/bin/rm -f "$TMP/metalcheck"; /bin/rmdir "$TMP"' EXIT
     echo "REIMS LAB - ARM64 METAL"
     /usr/bin/sw_vers
     /usr/bin/uname -m
-    /usr/bin/date -u
+    /bin/date -u
     echo "COMPUTE"
     "$TMP/metalcheck" compute
     echo "compute_exit=$?"
+    /bin/date -u
     echo "RENDER"
     "$TMP/metalcheck" draw
     echo "draw_exit=$?"
+    /bin/date -u
     echo "DISPLAY"
     LC_ALL=C /usr/sbin/system_profiler SPDisplaysDataType | /usr/bin/grep -E -i 'Metal|Radeon|Reims|VRAM|Chipset Model|Resolution:|GPU|图形|显存|分辨率' || true
-    /usr/bin/date -u
+    /bin/date -u
     echo "TEST_FINISHED"
 } 2>&1 | /usr/bin/tee "$OUT"
 /bin/sync
