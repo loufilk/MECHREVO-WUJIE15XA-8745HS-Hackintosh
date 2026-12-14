@@ -384,6 +384,22 @@ def audit_boot():
         require(model(current)==ref,'unexplained preboot difference')
 
 
+def check_builder():
+    # Use the upstream front door's *read-only* environment check even for a
+    # staged kit. Under ordinary macOS the assembly would fail at firmlinks.
+    import importlib
+    sys.path.insert(0,str(PATCH/'tools/hao/src'))
+    try:
+        runner=importlib.import_module('builder')
+        why=runner.environment_refusal(runner.MAC.SystemHost())
+        require(not why,'HAO cannot assemble here: '+str(why))
+    finally:
+        sys.path.pop(0)
+    probe=sp.run([WORK/'staging/share/pristine/fl'],capture_output=True)
+    require(probe.returncode==2 and b'usage' in probe.stderr,'HAO firmlink utility cannot start')
+    print('STEP HAO build environment checked')
+
+
 def main():
     target = layout()
     for tool in ('otool','dyld_info','llvm-objdump'):
@@ -396,6 +412,7 @@ def main():
     share=staging(payload)
     print('DONE staged kit')
     if sys.argv[1:]==['--install-lab']:
+        check_builder()
         assemble(share,target)
         print('DONE assembled disk')
         export_boot()
@@ -405,5 +422,7 @@ def main():
 if __name__=='__main__':
     if sys.argv[1:]==['--audit-boot']:
         audit_boot()
+    elif sys.argv[1:]==['--check-builder']:
+        check_builder()
     else:
         main()
