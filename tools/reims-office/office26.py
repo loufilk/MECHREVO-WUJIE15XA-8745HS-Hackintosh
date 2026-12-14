@@ -36,11 +36,13 @@ def local(root, relative):
     return path
 
 
-def paths(work):
+def paths(work, lab="office"):
     work = work.resolve(strict=True)
     if not re.fullmatch(r"[D-Zd-z]:", work.drive):
         raise ValueError("Use a local data drive, e.g. D:")
-    root = local(work, "office")
+    if lab not in ("office", "golden"):
+        raise ValueError("Unexpected lab")
+    root = local(work, lab)
     kit = local(work, "reims/chain/" + KIT)
     for binary, digest in HASHES.items():
         with local(kit, binary).open("rb") as f:
@@ -65,9 +67,9 @@ def registry(rows, name, directory):
     return matches[0]
 
 
-def validate(config, directory):
+def validate(config, directory, name=NAME):
     if (config["name"], config["profile"], config["graphics"], config["gpu"]["select"]) != (
-            NAME, "q35-x86_64", "reims-vgpu", "1002:1900"):
+            name, "q35-x86_64", "reims-vgpu", "1002:1900"):
         raise ValueError("Expected the x86-64 Radeon 780M lab")
     q = config["q35"]
     if q.get("installer"):
@@ -127,14 +129,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=Path(r"D:\Reims-macOS27\work"))
     parser.add_argument("--silent", action="store_true", help="Cold-start without sound devices")
+    parser.add_argument("--golden", action="store_true", help="Select the separate x86-64 Golden Gate lab")
     parser.add_argument("action", choices=["status", "check", "open", "headless", "view", "stop"])
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Windows x64 is required")
-    root, ctl, env = paths(args.work)
+    name, lab, sibling = ("golden27", "golden", "office") if args.golden else (NAME, "office", "golden")
+    root, ctl, env = paths(args.work, lab)
     os.chdir(root)
     os.environ.update({k: env[k] for k in ("TMP","TEMP")})
-    directory = local(root, NAME)
+    directory = local(root, name)
 
     def call(*cmd, capture=False, environment=env):
         r = subprocess.run([ctl, *cmd], env=environment, check=True, encoding="utf8",
@@ -142,7 +146,7 @@ def main():
         return r.stdout
 
     def state():
-        return registry(json.loads(call("list", "--json", capture=True)), NAME, directory)
+        return registry(json.loads(call("list", "--json", capture=True)), name, directory)
 
     row = state()
     action = args.action
@@ -156,10 +160,19 @@ def main():
     if action == "stop":
         if row["state"] != "running" or not row.get("pid"):
             raise ValueError("VM is not running")
-        call("stop", NAME, "--timeout", "0")
+        call("stop", name, "--timeout", "0")
         return
     if row["state"] == "stopped" and not row.get("pid") and action != "view":
-        validate(config, directory)
+        validate(config, directory, name)
+        for group in (lab, sibling):
+            other_root = local(root.parent, group)
+            if not (other_root/"conf").is_dir():
+                continue
+            other_env = env | {"REIMS_CTL_CONFIG_DIR": str(local(other_root, "conf")),
+                               "REIMS_CTL_DATA_DIR": str(local(other_root, "data"))}
+            rows = json.loads(call("list", "--json", capture=True, environment=other_env))
+            if any(vm["state"] != "stopped" or vm.get("pid") for vm in rows):
+                raise ValueError("Another x86 lab is active. Shut it down normally first.")
         other = local(root.parent, "reims")
         if (other/"conf").is_dir():
             arm_env = env | {"REIMS_CTL_CONFIG_DIR":str(other/"conf"),
@@ -173,15 +186,15 @@ def main():
                     raise ValueError("ARM lab is active. Shut it down normally first.")
         capacity(*resources(), shutil.disk_usage(root).free // MIB, config["memory_mib"])
         flags = start_flags(action == "headless", args.silent)
-        verify_command(call("command", NAME, *flags, capture=True))
+        verify_command(call("command", name, *flags, capture=True))
         if action == "check":
             print("WHPX, NVMe, RAM and launch flags checked (no guest boot)")
             return
-        call("start", NAME, *flags)
+        call("start", name, *flags)
         time.sleep(2)
         row = state()
         if row["state"] != "running":
-            raise ValueError("VM exited on startup. Check office26/logs locally.")
+            raise ValueError(f"VM exited on startup. Check {name}/logs locally.")
         return
     if action not in ("view", "open") or row["state"] != "running" or not row.get("pid"):
         raise ValueError("Expected a stopped VM for check/start or a live VM for viewing")
@@ -190,7 +203,7 @@ def main():
         return
     sys.path.insert(0, str(TOOL.parent/"reims-arm64"))
     import viewer
-    viewer.run(NAME)
+    viewer.run(name)
 
 
 if __name__ == "__main__":
