@@ -67,6 +67,22 @@ class GoldenTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot.merge(merged, cfg, drivers)
 
+    def test_picker_changes_only_timeout(self):
+        files,cfg,_ = fixture()
+        config = plistlib.loads(files[boot.CFG])
+        config['Misc'] = {'Boot':{'Timeout':15,'ShowPicker':True}}
+        files[boot.CFG] = plistlib.dumps(config)
+        before = files.copy()
+        result = boot.configure_picker(files,3)
+        self.assertEqual(files,before)
+        config['Misc']['Boot']['Timeout'] = 3
+        self.assertEqual(plistlib.loads(result[boot.CFG]),config)
+        for seconds in (True,0,16):
+            with self.assertRaises(ValueError):
+                boot.configure_picker(files,seconds)
+        with self.assertRaises(ValueError):
+            boot.configure_picker(result,2)
+
     def test_refuse_incomplete(self):
         files, cfg, drivers = fixture()
         drivers.popitem()

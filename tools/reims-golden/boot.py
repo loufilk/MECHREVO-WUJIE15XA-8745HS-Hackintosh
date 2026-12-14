@@ -62,7 +62,19 @@ def merge(files, driver_config, drivers):
     return files
 
 
-def make(template, bundle, digest, output):
+def configure_picker(files, seconds):
+    """Only change the visible OpenCore menu's automatic selection delay."""
+    if type(seconds) is not int or not 1 <= seconds <= 15:
+        raise ValueError('Expected 1 to 15 seconds')
+    cfg = plistlib.loads(files[CFG])
+    picker = cfg['Misc']['Boot']
+    if not picker.get('ShowPicker') or picker.get('Timeout') != 15:
+        raise ValueError('Unexpected HAO picker settings')
+    picker['Timeout'] = seconds
+    return files | {CFG:plistlib.dumps(cfg,sort_keys=False)}
+
+
+def make(template, bundle, digest, output, picker_seconds=None):
     from pyfatfs.PyFatFS import PyFatFS
     # Only accept the raw 128 MiB GPT image exported by the lab. Use a new
     # regular file in this workspace. All FAT operations are on this output.
@@ -79,6 +91,8 @@ def make(template, bundle, digest, output):
         config = plistlib.loads(fs.readbytes(CFG))
         drivers = {s: fs.readbytes(s) for s in fs.walk.files('/EFI/OC/Kexts')}
     files = merge(read_bundle(bundle, digest), config, drivers)
+    if picker_seconds is not None:
+        files = configure_picker(files,picker_seconds)
     with template.open('rb') as src, output.open('xb') as dst:
         shutil.copyfileobj(src, dst)
     with PyFatFS(str(output), offset=2**20) as fs:
@@ -98,5 +112,6 @@ if __name__ == '__main__':
     p.add_argument('bundle', type=Path)
     p.add_argument('sha256')
     p.add_argument('output', type=Path)
+    p.add_argument('--picker-seconds', type=int)
     a = p.parse_args()
-    make(a.template, a.bundle, a.sha256, a.output.absolute())
+    make(a.template, a.bundle, a.sha256, a.output.absolute(),a.picker_seconds)
