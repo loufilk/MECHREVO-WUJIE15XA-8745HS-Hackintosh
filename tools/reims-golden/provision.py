@@ -80,9 +80,10 @@ def main():
     run(img,'compare','-q','-f','qcow2','-F','raw',oc,raw)
     print('Copying standalone system disk', flush=True)
     run(ctl,'create','golden27','--dir',dest,'--disk',source,'--disk-mode','copy','--opencore',oc,
-        '--memory','8G','--cpus','6','--gpu','1','--resolution','1280x800','--network','true','--audio','false')
+        '--memory','8G','--cpus','6','--gpu','1','--resolution','1280x800','--network','false','--audio','false')
     disk(dest/'disk.qcow2',101)
     disk(dest/'opencore.qcow2',1/8)
+    run(img,'compare','-q',source,dest/'disk.qcow2')
     run(img,'compare','-q',oc,dest/'opencore.qcow2')
     print('Verified independent golden27 disk and OpenCore copy')
 

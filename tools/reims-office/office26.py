@@ -72,6 +72,8 @@ def validate(config, directory, name=NAME):
             name, "q35-x86_64", "reims-vgpu", "1002:1900"):
         raise ValueError("Expected the x86-64 Radeon 780M lab")
     q = config["q35"]
+    if name == "golden27" and config.get("network", {}).get("enabled") is not False:
+        raise ValueError("Golden Gate must remain offline")
     if q.get("installer"):
         raise ValueError("Installer attached. Finish installation and eject it before daily use.")
     if any(config.get(k) for k in ("extra_args", "env", "usb", "host_disks")):
@@ -86,11 +88,15 @@ def validate(config, directory, name=NAME):
         raise ValueError("Expected a qcow2 NVMe system disk")
 
 
-def verify_command(command):
+def verify_command(command, *, offline=False):
     # Do not log the whole command. It contains private VM identifiers.
     accelerators = re.findall(r"(?:^|\s)-accel\s+['\"]?([^'\"\s]+)", command)
     if accelerators != ["whpx,nested-virt=off"]:
         raise ValueError("Expected one WHPX accelerator, with no fallback")
+    if offline:
+        net = re.findall(r"(?:^|\s)-{1,2}(?:nic|netdev|net)(?=\s|=|$)", command)
+        if len(net) != 1 or not re.search(r"""(?:^|\s)-nic\s+(?:none|'none'|"none")(?=\s|$)""", command):
+            raise ValueError("Golden Gate requires a single -nic none")
     if re.search(r"physicaldrive|host_device|hostfwd=|guestfwd=|usb-host|cache.no-flush=on|"
                  r"input-streams=[1-9]|in\.voices=[1-9]|hda-(?:duplex|micro)|id=audioin|"
                  r"cache=unsafe|id=installer,|\baccel=tcg\b", command, re.I):
@@ -186,7 +192,7 @@ def main():
                     raise ValueError("ARM lab is active. Shut it down normally first.")
         capacity(*resources(), shutil.disk_usage(root).free // MIB, config["memory_mib"])
         flags = start_flags(action == "headless", args.silent)
-        verify_command(call("command", name, *flags, capture=True))
+        verify_command(call("command", name, *flags, capture=True), offline=args.golden)
         if action == "check":
             print("WHPX, NVMe, RAM and launch flags checked (no guest boot)")
             return

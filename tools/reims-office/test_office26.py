@@ -16,6 +16,15 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ctl.verify_command(" -accel tcg,thread=multi ")
 
+    def test_only_golden_requires_offline(self):
+        command = "-accel whpx,nested-virt=off "
+        ctl.verify_command(command + "-netdev user,id=x")
+        ctl.verify_command(command + "-nic none", offline=True)
+        for opts in ("", "-nic user", "-nic none -nic user", "-nic none -net user",
+                     "-nic none -netdev user,id=x", "-nic none,model=e1000", "-nic none --netdev=user"):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                ctl.verify_command(command + opts, offline=True)
+
     def test_output_only(self):
         self.assertEqual(ctl.start_flags(True, True), ["--headless"])
         self.assertEqual(ctl.start_flags(False, True), [])
@@ -53,6 +62,11 @@ class LaunchTests(unittest.TestCase):
             for f in ["disk.qcow2","opencore.qcow2","OVMF_CODE.fd","OVMF_VARS.fd"]:
                 (directory/f).touch()
             ctl.validate(cfg,directory)
+            golden = dict(cfg, name="golden27")
+            ctl.validate(golden | {"network":{"enabled":False}},directory,"golden27")
+            for change in [{}, {"network":{"enabled":True}}]:
+                with self.assertRaises(ValueError):
+                    ctl.validate(golden | change,directory,"golden27")
             for extra in [dict(disk="../disk.qcow2"),dict(extra_args=["-drive"]),
                           dict(host_disks=["host"]),dict(audio=dict(enabled=True)),
                           dict(q35=dict(q,installer="installer.img")),

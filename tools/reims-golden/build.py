@@ -286,7 +286,7 @@ def staging(payload):
     return share
 
 
-def assemble(share, target):
+def assemble(share, target, job=WORK/'job'):
     require(target==layout(),'disk mapping changed')
     serials=sp.check_output(['ioreg','-lw0','-p','IOService'])
     require(b'GGWORK01' in serials and b'GGTARGET01' in serials,'lab NVMe missing')
@@ -294,21 +294,25 @@ def assemble(share, target):
     identity=runpy.run_path(str(source/'golden-image.py'))['disk_identity']
     actual=identity(lambda *a: plistlib.loads(sp.check_output(a)),target)
     require(actual['size']==101*2**30 and not actual['partitions'],'not a blank GGTARGET01')
-    ident=WORK/'install-disk.json'
+    require(not job.exists(),'use a new installation job directory')
+    ident=WORK/(job.name+'-install-disk.json')
     ident.write_text(json.dumps(actual))
     step('assemble '+target)
-    run('/bin/sh',source/'golden-assemble.sh',share,WORK/'job',
+    run('/bin/sh',source/'golden-assemble.sh',share,job,
         '--disk',target,'--confirm-disk',target,'--disk-identity',ident,'--no-cryptex-cache',
         env=dict(os.environ,PATH=str(LAB/'bin')+':'+os.environ['PATH']))
 
 
-def export_boot():
-    source=WORK/'job/work/boot-efi/payload/EFI'
+def export_boot(job=WORK/'job',offline=False):
+    source=job/'work/boot-efi/payload/EFI'
     require((source/'OC/config.plist').is_file(),'no matching OpenCore export')
     out=LAB/'boot.tgz'
     with tarfile.open(out,'w:gz') as tf:
         tf.add(source,arcname='EFI')
     print('STEP exporting OpenCore sha256',digest(out))
+    if offline:
+        (LAB/'boot.sha256').write_text(digest(out)+'  boot.tgz\n')
+        return
     run('curl','--fail','-sS','-H','Expect:','--data-binary','@'+str(out),BASE+'/upload-oc')
 
 
@@ -400,6 +404,61 @@ def check_builder():
     print('STEP HAO build environment checked')
 
 
+def map_offline_disks():
+    """A new boot can reorder NVMe disks. Require both the serial and the exact size."""
+    require(sys.platform=='darwin' and os.geteuid()==0 and ROOT.is_mount(),'wrong builder')
+    interfaces=sp.check_output(['ifconfig','-l'],text=True).split()
+    routes=sp.check_output(['netstat','-rn'],text=True).splitlines()
+    check_isolated(interfaces,routes)
+    import re
+    tree=sp.check_output(['ioreg','-r','-c','IONVMeController','-lw0'],text=True)
+    nodes=re.split(r'\+-o IONVMeController\s+<class IONVMeController,',tree)[1:]
+    devices=plistlib.loads(sp.check_output(['diskutil','list','-plist','physical']))
+    rows=devices['AllDisksAndPartitions']
+    require(len(rows)==4,'eject temporary media first')
+    current={}
+    for serial,size in [('GGWORK01',123),('GGTARGET01',101)]:
+        candidates=[r for r in rows if r['Size']==size*2**30]
+        require(len(candidates)==1,'missing lab disk')
+        name=candidates[0]['DeviceIdentifier']
+        matches=[x for x in nodes if '"Serial Number" = "'+serial+'"' in x
+                 and '"BSD Name" = "'+name+'"' in x]
+        require(len(matches)==1,'NVMe serial mismatch for '+serial)
+        current[serial]=name
+    for serial,name in current.items():
+        print('STEP disk identity',serial,name)
+        (LAB/serial).write_text(name)
+    return layout()
+
+
+def check_isolated(interfaces,routes):
+    # macOS can list link-local IPv6 routes scoped to each utun even
+    # when QEMU has no virtual network adapter and IPv4 has no default.
+    import re
+    require('lo0' in interfaces and all(re.fullmatch(r'(?:lo|gif|stf|XHC|utun)[0-9]+',i)
+            for i in interfaces),'unexpected network adapter')
+    for r in routes:
+        fields=r.split()
+        if fields and fields[0]=='default':
+            require(len(fields)>=4 and fields[3] in interfaces and fields[3].startswith('utun')
+                    and fields[1]=='fe80::%'+fields[3],'unexpected external route')
+
+
+def offline():
+    share=WORK/'staging/share'
+    require((share/'kit.json').is_file() and (WORK/'.ok-staging').is_file(),
+            'missing completed installation kit')
+    check_builder()
+    target=map_offline_disks()
+    audit_boot()
+    job=WORK/('offline-'+str(time.time_ns()))
+    print('STEP offline job',job)
+    assemble(share,target,job)
+    print('DONE assembled disk')
+    export_boot(job,offline=True)
+    print('DONE exported boot files')
+
+
 def main():
     target = layout()
     for tool in ('otool','dyld_info','llvm-objdump'):
@@ -424,5 +483,7 @@ if __name__=='__main__':
         audit_boot()
     elif sys.argv[1:]==['--check-builder']:
         check_builder()
+    elif sys.argv[1:]==['--offline']:
+        offline()
     else:
         main()

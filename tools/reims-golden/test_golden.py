@@ -5,13 +5,14 @@ import plistlib
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import boot
 import build
 import assets
 import builder
 import metrics
+import receive
 
 
 def fixture():
@@ -102,6 +103,73 @@ class GoldenTests(unittest.TestCase):
                             build.checked_disk('GGTARGET01', 101)
                     else:
                         self.assertEqual(build.checked_disk('GGTARGET01', 101), 'disk3')
+
+    def test_offline_routes(self):
+        scoped = 'default fe80::%utun1 UGcIg utun1'
+        build.check_isolated(['lo0','gif0','utun1'],[scoped])
+        for interfaces, routes in [([], []), (['lo0','en0'], []), (['lo0'], [scoped]),
+                                   (['lo0','utun1'], ['default 10.0.2.2 UGScg utun1'])]:
+            with self.assertRaises(RuntimeError):
+                build.check_isolated(interfaces, routes)
+
+    def test_reordered_nvme_ids(self):
+        disks = [dict(DeviceIdentifier='disk'+str(i), Size=int(size*2**30))
+                 for i,size in enumerate([101,123,96,0.125])]
+        tree = ''.join('+-o IONVMeController <class IONVMeController,\n'
+                       f'"Serial Number" = "{serial}"\n"BSD Name" = "disk{i}"\n'
+                       for i,serial in enumerate(['GGTARGET01','GGWORK01']))
+        def probe(args, **kwargs):
+            return {'ifconfig':'lo0 utun0', 'netstat':'', 'ioreg':tree,
+                    'diskutil':plistlib.dumps({'AllDisksAndPartitions':disks})}[args[0]]
+        with tempfile.TemporaryDirectory() as td, patch.object(build, 'LAB', Path(td)), \
+                patch.object(build, 'ROOT') as volume, patch.object(build.sys,'platform','darwin'), \
+                patch.object(build.os,'geteuid',create=True,return_value=0), \
+                patch.object(build.sp, 'check_output',side_effect=probe), \
+                patch.object(build, 'layout',return_value='disk0') as layout:
+            volume.is_mount.return_value = True
+            self.assertEqual(build.map_offline_disks(),'disk0')
+            self.assertEqual((Path(td)/'GGWORK01').read_text(),'disk1')
+            tree = tree.replace('disk0','disk2')
+            with self.assertRaisesRegex(RuntimeError, 'serial mismatch'):
+                build.map_offline_disks()
+            disks.append(dict(DeviceIdentifier='disk4',Size=96*2**20))
+            with self.assertRaisesRegex(RuntimeError, 'eject'):
+                build.map_offline_disks()
+            layout.assert_called_once()
+
+    def test_export_without_http(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(build, 'LAB', Path(td)), \
+                patch.object(build,'run') as run:
+            cfg = Path(td)/'work/boot-efi/payload/EFI/OC/config.plist'
+            cfg.parent.mkdir(parents=True)
+            cfg.write_bytes(b'fixture')
+            build.export_boot(Path(td),offline=True)
+            self.assertEqual((Path(td)/'boot.sha256').read_text(),
+                             build.digest(Path(td)/'boot.tgz')+'  boot.tgz\n')
+            run.assert_not_called()
+
+    def test_repeatable_offline_transfer(self):
+        fs = Mock()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as archive:
+            for name,data in fixture()[0].items():
+                info = tarfile.TarInfo(name.lstrip('/'))
+                info.size = len(data)
+                archive.addfile(info,io.BytesIO(data))
+        digest = hashlib.sha256(buf.getvalue()).hexdigest()
+        files = {'boot.sha256':digest.encode()+b'  boot.tgz\n','boot.tgz':buf.getvalue()}
+        fs.getsize.side_effect = lambda name:len(files[name])
+        fs.readbytes.side_effect = files.__getitem__
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaisesRegex(ValueError,'Wrong transfer'):
+                receive.extract(fs,'0'*64,root)
+            dest = receive.extract(fs,digest,root)
+            self.assertEqual(dest.read_bytes(),buf.getvalue())
+            files['boot.tgz'] += b'damage'
+            with self.assertRaisesRegex(ValueError,'digest check'):
+                receive.extract(fs,digest,root)
+            self.assertEqual(list(root.iterdir()),[dest])
 
     def test_asset_inputs(self):
         for key, url in [('foo', 'https://example.invalid'), ('0'*64, 'http://example.invalid')]:
