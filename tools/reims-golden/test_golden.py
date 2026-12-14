@@ -45,6 +45,18 @@ class GoldenTests(unittest.TestCase):
         self.assertNotIn('private-example', str(result))
         self.assertEqual(result['allocations'][0]['allocation_max_ms'], 21)
 
+    def test_metrics_site(self):
+        line = ('reims-vgpu: rt-diag allocation sites, longest call first: private-take '
+                '4 calls 151191552 bytes longest 30.015 ms of 66387968 bytes, takes ahead 3')
+        rows = metrics.parse([line, line.replace('private-take', 'unknown-site')])
+        self.assertEqual(rows['allocation_site'], [dict(allocation_site='private-take',
+            site_calls=4, longest_ms=30.015, size_bytes=66387968)])
+
+    def test_driverkit_and_pins(self):
+        self.assertEqual(len(build.EXPECTED), 8)
+        for h in build.EXPECTED.values():
+            self.assertRegex(h, '^[0-9a-f]{64}$')
+
     def test_merge_keeps_hao(self):
         files, cfg, drivers = fixture()
         expected = plistlib.loads(files[boot.CFG])

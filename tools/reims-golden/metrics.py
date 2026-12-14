@@ -5,6 +5,9 @@ import re
 import sys
 
 PATTERNS = [
+    (r"allocation sites, longest call first: ([a-z-]+) (\d+) calls \d+ bytes longest "
+     r"([.\d]+) ms of (\d+) bytes",
+     ("allocation_site", "site_calls", "longest_ms", "size_bytes")),
     (r"frames: (\d+) presented after the first; over-copies a frame mean ([.\d]+) worst (\d+); "
      r".*?; bytes mean ([.\d]+) worst (\d+); submissions mean ([.\d]+) worst (\d+);",
      ("presented_after_first", "mean_extra_copies", "max_extra_copies", "mean_extra_bytes",
@@ -30,8 +33,15 @@ def parse(lines):
         for regex, keys in PATTERNS:
             m = re.match(regex, line)
             if m:
-                values = [float(n) if '.' in n else int(n) for n in m.groups()]
-                if values[0]:
+                fields = m.groups()
+                if keys[0] == 'allocation_site':
+                    if fields[0] not in {'texture-block', 'texture', 'private-take', 'shared-take',
+                                         'staging-region', 'staging-pages', 'staging-view'}:
+                        break
+                    values = [fields[0], int(fields[1]), float(fields[2]), int(fields[3])]
+                else:
+                    values = [float(n) if '.' in n else int(n) for n in fields]
+                if values[1 if keys[0] == 'allocation_site' else 0]:
                     groups.setdefault(keys[0], []).append(dict(zip(keys, values)))
                 break
     return groups

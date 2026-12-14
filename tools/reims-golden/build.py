@@ -28,6 +28,18 @@ BASE = 'http://10.0.2.2:33576'
 PY = [sys.executable,'-I','-B','-u']
 KIT_SHA = '979f1be555fe85601806f0dd046b076a791982608882e0710fa876052893aa14'
 DRIVER_SHA = '4cd1f28bcf14baa1cf44ab70c49fa776dc4a7e79324a29fbfb3966f1fa5577f7'
+# These files are byte reproducible across builders. Preserve the upstream
+# reference digests even after moving a lock row into the local store.
+EXPECTED = {
+    'darwin27_kernel':'3c9317518535791503970fbec322b9bba70e91f3a233536205ccd77b047ffc83',
+    'tahoe_kmutil':'8117f0996bd735792bac41c5a4233e41d12562a7e81170e5ef81e93a352179f9',
+    'tahoe_os_cache_x86_64h':'70f759a58b6ada3ebeef6ab40c22a50100a534d01b67439f4feca18fd1098e8b',
+    'tahoe_kc_builder':'a8653d9b46c5fb90bca8625565558406549f3097d171c566ccb23ff0ba3c69ef',
+    'tahoe_native_donors':'b29646a7bd3ece9ae72213911848a7012f5eae72fa7e05b1c3454c74619b547b',
+    'tahoe_extensions_donors':'e0b2c6cf2180a8614d914114d4413ee4a8e0ebf6b19850a1d01ce922fb0a8595',
+    'tahoe_driverkit_donors':'2d8f0993f870a0d6594e1fbd53d8dd045e99911051e79dbf2392614e7764e31f',
+    'tahoe_recovery_donors':'7e0517e90b972d1d60267359901092082cf43e53e4e54ac07c27b30fb6e330a8',
+}
 
 
 def digest(p):
@@ -120,12 +132,28 @@ def prepare():
     step('packages')
     for item in [*(v for v in tp.values() if isinstance(v,dict)),*tp['python_site_wheels']]:
         asset(item,PATCH/item['relpath'])
+    # The release manifest caches some packages under store/packages,
+    # whereas the HAO locks use store/inputs and store/artifacts.
+    for key, row in [('psp_2_0_5','psp_2.0.5'), ('python_x86_64','python_x86_64'),
+                     ('opencore_1_0_5','opencore_release'), ('virtualsmc_1_3_8','virtualsmc_release'),
+                     ('ocbinarydata_hfsplus','ocbinarydata_hfsplus')]:
+        obj=tp[key]
+        pinned=next(p/row for p in [GOLD,TAHOE,COMMON] if (p/row).is_file())
+        sha, rel=pinned.read_text().splitlines()[-1].split()
+        dest=PATCH/rel
+        require(sha==obj['sha256'] and dest.resolve().is_relative_to(STORE.resolve()), 'lock mismatch '+row)
+        if not dest.exists():
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            run('cp','-c',PATCH/obj['relpath'],dest)
     kdk=STORE/'inputs/kdk-25G342/Kernel_Debug_Kit_26.7.3_build_25G342.dmg'
     fetch(BASE+'/sha256/'+gg['donor_kdk_sha256'],kdk,gg['donor_kdk_sha256'])
     step('assembly inputs')
     mod['stage_ci_ours_artifacts'](PATCH,KIT,COMMON,TAHOE,GOLD)
     def seal(lock,name,path):
         mod['seal_local_lock_row'](PATCH,lock,name,path)
+        if name in EXPECTED:
+            require((lock/name).read_text().splitlines()[-1].split()[0]==EXPECTED[name],
+                    'unexpected output digest for '+name)
     output=ART/'golden-gate-userspace'
     payload=output/'payload'
     def unpack():
@@ -234,12 +262,13 @@ def system_files(mod,pins,seal,payload,kdk):
             extra+=['--metadata',bundle/'lists/sys.tsv','--links',bundle/'zip/AssetData/payloadv2/links.txt']
             if role=='native':extra+=['--cache',cache]
         elif role=='driverkit':
-            extra=['--source',bundle/'out/driverkit','--metadata',bundle/'lists/sys.tsv']
+            extra=['--source',bundle/'out/driverkit','--metadata',bundle/'out/driverkit/metadata.tsv']
         else:
             extra+=['--unpack',bundle,'--map',bundle/'preboot-recovery-map.tsv']
         stage(role,out,lambda:run(*PY,PATCH/'tools/tahoe-donors/make',role,
                '--recipe',bundle/'recipe.json','--output',out,*extra),[out/'payload'])
         seal(GOLD,row,out)
+        print('STEP sealed',row,(GOLD/row).read_text().splitlines()[-1].split()[0])
 
 
 def staging(payload):
@@ -283,12 +312,87 @@ def export_boot():
     run('curl','--fail','-sS','-H','Expect:','--data-binary','@'+str(out),BASE+'/upload-oc')
 
 
+def audit_boot():
+    """Re-read the installed sources, separately from the producer. No disk writes."""
+    from collections import Counter
+    base=ART/'tahoe_boot_donors'
+    donor=STORE/'inputs/25G342/donor-inputs'
+    rows=json.loads((base/'manifest.json').read_text())['entries']
+    mapping={}
+    for line in (donor/'preboot-recovery-map.tsv').read_text().splitlines():
+        vol,rel,size,sha,kind,src=line.split('\t')
+        if vol=='preboot' and kind=='matched':
+            mapping[rel]=(int(size),sha,src)
+    original=plistlib.loads((donor/'zip/AssetData/boot/BuildManifest.plist').read_bytes())
+    original['BuildIdentities']=[r for r in original['BuildIdentities']
+                                 if r['Info'].get('Variant')!='Customer Software Update']
+    folder=base/'payload/preboot'
+    seen=set()
+    generated=set()
+    for row in rows:
+        name=row['path']
+        file=(folder/name).resolve()
+        require(file.is_relative_to(folder.resolve()) and file.is_file() and name not in seen,
+                'unexpected preboot path')
+        seen.add(name)
+        data=file.read_bytes()
+        sha=hashlib.sha256(data).hexdigest()
+        require(len(data)==row['size'] and sha==row['sha256'],'unexpected file in preboot')
+        if 'original_map_path' in row:
+            require(mapping['GROUP/'+name]==(len(data),sha,row['mapped_source']),'donor map mismatch')
+            src=(donor/row['mapped_source'].split(';')[0]).resolve()
+            require(src.is_relative_to(donor.resolve()) and digest(src)==sha,'donor source differs')
+        else:
+            require(plistlib.loads(data)==original,'changed build manifest')
+            generated.add(name)
+    require(generated=={'cryptex1/current/BuildManifest.plist','restore/BuildManifest.plist'},
+            'unexpected generated files')
+    require(len(seen)==134 and seen=={p.relative_to(folder).as_posix() for p in folder.rglob('*')
+                                      if p.is_file()},'incomplete boot bundle')
+    print('DONE preboot audit',len(seen)-len(generated),'mapped',len(generated),'generated')
+    print('STEP boot modes',dict(Counter((r['mode'],r['flags'],tuple(r['xattrs'])) for r in rows)))
+    # Compare hashes *in memory*. The filesystem and manifest keep all their
+    # original metadata. A root extraction and a user extraction can differ.
+    template=[]
+    for loc,dirs,files in os.walk(base):
+        dirs.sort()
+        for name in sorted(files+dirs):
+            f=Path(loc)/name
+            rel=f.relative_to(base).as_posix()
+            if rel=='build.json':
+                continue
+            mode=f.stat().st_mode & 0o7777
+            template.append((rel,mode,'dir' if f.is_dir() else 'file '+digest(f)))
+    def model(manifest):
+        b=(json.dumps(manifest,indent=2,sort_keys=True)+'\n').encode()
+        h=hashlib.sha256()
+        for rel,mode,body in template:
+            if rel=='manifest.json':
+                body='file '+hashlib.sha256(b).hexdigest()
+            h.update(f'{rel} {mode:04o} {body}\n'.encode())
+        return h.hexdigest()
+    current=json.loads((base/'manifest.json').read_text())
+    actual=(GOLD/'tahoe_boot_donors').read_text().splitlines()[-1].split()[0]
+    require(model(current)==actual,'boot tree changed')
+    ref='02a2dd2a6f8d15f2d3bd8b812180e3893e5b224ccdb85230a004f7932932a794'
+    if actual!=ref:
+        recorded=[tuple(r['xattrs']) for r in current['entries'] if r['xattrs']]
+        require(recorded==[('com.apple.rootless',)],'unexpected boot attributes')
+        for entry in current['entries']:
+            entry['xattrs']={}
+        print('STEP reference digest with empty manifest xattrs',model(current)==ref)
+        require(model(current)==ref,'unexplained preboot difference')
+
+
 def main():
     target = layout()
+    for tool in ('otool','dyld_info','llvm-objdump'):
+        run('xcrun','--find',tool,cwd=LAB)
     WORK.mkdir(exist_ok=True)
     mod,pins,seal,payload,kdk=prepare()
     system_files(mod,pins,seal,payload,kdk)
     print('DONE donor and runtime')
+    audit_boot()
     share=staging(payload)
     print('DONE staged kit')
     if sys.argv[1:]==['--install-lab']:
@@ -299,4 +403,7 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    if sys.argv[1:]==['--audit-boot']:
+        audit_boot()
+    else:
+        main()

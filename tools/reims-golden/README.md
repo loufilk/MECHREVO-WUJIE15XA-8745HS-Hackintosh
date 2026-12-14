@@ -13,15 +13,38 @@
 ## 实验顺序
 
 1. builder.py create 从关机状态的测试机完整复制 26 和它的引导盘。创建新的 123 GiB 工作盘及 101 GiB 目标盘。禁止覆盖已存在的实验。builder.py check 校验映像没有父盘，并检查启动参数。builder.py start 只在独立注册目录启动 builder26。需要结束时用 builder.py stop 请求正常关机。
-2. 仅在上述隔离构建器中运行 start.sh 和 run.sh。先审阅脚本，复制到来宾后再运行。start.sh 会格式化专用空白 123 GiB 盘并校验 27 源镜像。run.sh 默认只准备数据和暂存安装套件。显式传入 --install-lab 才会向独立的空白 101 GiB 虚拟盘安装。禁止任何物理磁盘直通。只要盘号、身份、布局或容量校验失败就停下，已分区的目标拒绝自动重写。
+2. 仅在上述隔离构建器中使用 [Apple 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)，需要 otool、dyld_info 和 llvm-objdump 校验生成的动态库。先审阅 start.sh 和 run.sh，复制到来宾后再运行。start.sh 会格式化专用空白 123 GiB 盘并校验 27 源镜像。run.sh 默认只准备数据和暂存安装套件。显式传入 --install-lab 才会向独立的空白 101 GiB 虚拟盘安装。禁止任何物理磁盘直通。只要盘号、身份、布局或容量校验失败就停下，已分区的目标拒绝自动重写。
 3. build.py 在来宾中执行各步骤，要求测试账号使用 sudo。HAO 运行时以普通账号生成，签名工作在独占的临时目录。解包阶段按 [Darwin stat.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stat.h) 和 [Python 3.14](https://github.com/python/cpython/blob/3.14/Lib/stat.py) 的定义补齐 3.12 缺少的文件属性常量。临时工作盘中每阶段完成后记录检查点。重试保留上次失败目录，注意剩余空间。
 4. boot.py 接收独立的 128 MiB raw 引导模板、与该次安装匹配的 EFI 归档、来宾计算的 SHA-256 和全新的 .raw 输出文件名。需 pyfatfs 1.1.0。使用 HAO 的引导包为基础，只从模板复制 Graft、ReimsGraphics、RgfxGate 三个驱动及其配置条目。输出需复读校验。绝不可用普通 Reims 引导盘覆盖已绑定的 27 引导配置。
-5. 使用已安装的 golden27 实验机时，可通过 ../reims-office/office26.py --golden 选择独立注册目录，沿用 check、headless、open、stop 等动作。metrics.py 从一轮结束后的 qemu.log 提取帧提交、额外拷贝、内存分配和管线初次等待。不同渲染上下文分别记录，不把回调耗时或显示刷新率当作桌面帧率。用 python -B -m unittest discover -s tools/reims-golden 从仓库根目录运行单元测试。
+5. 正常关闭构建机再运行 provision.py，参数依次为 data 下的引导包路径和来宾本次打印的 SHA-256。工具使用已有 edk2 缓存创建新固件变量，通过 boot.py 生成引导盘，比较转换前后的内容，再注册独立副本。已经存在的同名虚拟机拒绝覆盖。
+6. 使用已安装的 golden27 实验机时，可通过 ../reims-office/office26.py --golden 选择独立注册目录，沿用 check、headless、open、stop 等动作。metrics.py 从一轮结束后的 qemu.log 提取帧提交、额外拷贝、内存分配和管线初次等待。不同渲染上下文分别记录，不把回调耗时或显示刷新率当作桌面帧率。用 python -B -m unittest discover -s tools/reims-golden 从仓库根目录运行单元测试。
+
+## 本机输入复核
+
+- HAO 运行时生成报告中 4,810 个文件匹配，0 个缺失或不同。首启后才制作的 965 个 AOT 缓存未计入。26 兼容组件提取报告找到 62 项，必需项和可选项都没有缺失。
+- 27 系统镜像组、内核、26 的 kmutil、共享缓存主文件、内核集合构建库以及 native、extensions、DriverKit、recovery 这四组构建输出均匹配套件参考摘要。DriverKit 的所有权和权限信息使用 out/driverkit/metadata.tsv。
+- 预启动组件整组摘要与参考值不同。独立审计逐一核对了 132 个映射文件及其来源，还比较了 2 个生成的 BuildManifest。只在内存中忽略清单里唯一一个 com.apple.rootless 扩展属性记录后，整组摘要就与参考值相同。原始文件和清单保持原样。对应逻辑在 build.py 的 audit_boot。
 
 ## 其他路线
+
+[nullarc](https://github.com/luuumi-dev/nullarc) 是独立的 26 原生显卡驱动路线。[支持表](https://github.com/luuumi-dev/nullarc/blob/main/docs/INSTALL.md)列出了 1002:1900，已测试的 Firebat U6C 也使用 H 255。作者报告在 26.6.2 的 2560×1600 内屏上，窗口拖动和 Core Animation 达到 116–120 帧/秒。这组数据不能外推到无界 15X 或 27。[当前问题](https://github.com/luuumi-dev/nullarc/blob/main/BUGS.md)包括尚待验证的 Metal 绘制问题。硬件解码、外接显示、合盖唤醒和长时间通话都需单独评估。本实验不部署原生驱动。
 
 [同款 H 255 和 780M 案例](https://github.com/tnanhkiet/reims-vgpu/tree/macos-27-x86-64)从已安装的系统启动，确认了 WHPX 下保留兼容组件的重要性。其 16 GiB、2848×1608 和 120 Hz 是配置，不能代替实测帧率。
 
 - [Stela](https://github.com/tylertms/Stela) 作者已撤下项目。[Stambha](https://github.com/garvitsurana271/stambha) 的 AMD 显卡支持仍属实验性质。两者解决的是完整 ARM 系统动态翻译问题。
 - [Anathema](https://github.com/summythq/anathema/blob/main/PROGRESS.md) 的进度表可用于跟踪 x86 移植。需要再验证 QEMU 下的 Metal 与长时间桌面稳定性。
 - [Reims #275](https://github.com/steelbrain/reims-vgpu/pull/275) 针对暂存拷贝分配的长尾延迟。首先复核本机实际分配时间与拷贝频率。该报告里的 Linux 独显与双高刷环境不能直接代表这台 780M。[#224](https://github.com/steelbrain/reims-vgpu/pull/224) 是 Windows ARM TCG 路径的共享页改进。WHPX 的 x86 来宾无需走 QEMU 的 ARM 指令翻译缓存。
+
+## 26 的对照数据
+
+从本机最近五份已结束的 26 日志提取，按旧到新排列。不同运行的工作负载不同。分配和等待取各渲染上下文中最长的一次，回调取各上下文 P99 的最大值。日志只记录首帧后的帧数，不能从这个数推断帧率。
+
+| 记录帧数 | 最长分配（毫秒） | 位置 | 首次使用管线最长等待（毫秒） | 完成回调 P99（毫秒） |
+|---:|---:|---|---:|---:|
+| 1309 | 30.015 | private-take | 1.6 | 0.066 |
+| 922 | 10.530 | private-take | 0.1 | 0.061 |
+| 798 | 10.826 | texture-block | 0.1 | 0.066 |
+| 800 | 12.127 | texture-block | 0.6 | 0.066 |
+| 1902 | 5.586 | shared-take | 21.8 | 0.053 |
+
+最长分配的一次为 66,387,968 字节。优先验证大块显存预分配和首用管线等待。要证明实际卡顿由它们引起，仍需关联逐帧呈现时间。回调指标不包含提交后排队和 GPU 执行。
