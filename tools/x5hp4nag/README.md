@@ -1,5 +1,7 @@
 # 无界 15X Pro · X5HP4NAG 适配
 
+> **本机暂缓原生加速安装。** 检查发现 v0.4.0-alpha 发行包的启动脚本使用固定的显存地址。新版源码有改动，但尚未在这块主板上验证。已准备的旧 `AfterInstall` 包只作历史样本。请先看 [内屏与驱动检查](NATIVE.md)。
+
 适用主板 `WUJIE Series-X5HP4NAG`，BIOS `N.1.08MRO14`，Ryzen 7 H 255，Radeon 780M，内屏 BOE0D6C 2560×1600 120 Hz。目标为 OpenCore 1.0.8 和 macOS Tahoe 26。硬件来自 Windows 枚举，macOS 真机启动、稳定性、续航和睡眠均待验证。
 
 ## 在 Windows 上构建
@@ -17,8 +19,8 @@ python tools/x5hp4nag/postinstall.py
 |---|---|
 | `install/EFI` | 首次安装和恢复。使用基础显示、详细启动输出、触控板轮询，保留 SIP 和 AMFI 检查。 |
 | `install-native-usb-poll/EFI` | 触控板或 USB 异常时的备用配置。用固件原有触控板逻辑和 USB 轮询。 |
-| `metal/EFI` | 进入系统后测试 780M。启用 PhxBringup 和 AMFIPass，按驱动要求降低 SIP 和 AMFI 保护。 |
-| `AfterInstall/` | 原版 nullarc 0.4.0-alpha、YT6801 1.0.13、校验清单及维护脚本。 |
+| `metal/EFI` | 供离线比对的 780M 引导样本。暂不部署。启用 PhxBringup 和 AMFIPass，按驱动要求降低 SIP 和 AMFI 保护。 |
+| `AfterInstall/` | YT6801 1.0.13、校验清单、维护脚本及原生驱动风险提示。 |
 
 各配置使用同一份本地生成的 MacBookPro16,1 身份。请保管好 `.local/identity.private.plist`，不要公开生成目录或上传序列号。重复构建前先移走对应的旧输出目录，保留身份文件和缓存。可加 `--offline` 只读已有下载缓存。其他电脑可以用 `--dsdt 路径` 指向本机原始 DSDT.aml，指纹必须一致。换 BIOS 后先重新核对设备路径、EC 字段和 ACPI 方法。
 
@@ -26,16 +28,8 @@ python tools/x5hp4nag/postinstall.py
 
 1. 先备份重要数据、原有 EFI 和 Windows 设备加密恢复密钥。使用独立测试盘和可移除启动介质，保留 Windows Boot Manager。EFI 包只负责引导，需要另备 macOS 安装介质。不要用该 EFI 覆盖 Windows 的 EFI 分区。
 2. 先用安装版验证启动、磁盘、键盘、触控板、电池和网络。安装器中不保证 Wi-Fi 能用。请准备离线安装介质或已验证的联网方式。首次验证时保持开盖、接电，避免自动睡眠。
-3. 保留一份独立可启动的安装版。只有接受系统安全性下降、受保护视频或签名检查类应用可能失效的风险后，才切换到加速版。请阅读 [nullarc 安装说明](https://github.com/luuumi-dev/nullarc/blob/main/docs/INSTALL.md) 和包内许可。部分组件限非商业用途。
-4. 在 macOS 的 `AfterInstall` 目录运行下列命令。先检查，只有检查通过且接受变更时才按包内 `INSTALL.md` 选择安装方式。单独更换 EFI 不会安装图形加速组件。
-
-```bash
-shasum -a 256 -c SHA256SUMS
-ditto -x -k nullarc-0.4.0-alpha.zip .
-cd nullarc-0.4.0-alpha
-sudo ./install.sh --check
-```
-
+3. 不在此主板上运行旧版 nullarc 安装器。新版本发布后，先核对实际压缩包、显存布局检查和适配范围。高刷、外接显示、合盖休眠和视频编解码均需单独测试。
+4. 内屏可运行 `python tools/x5hp4nag/panel.py` 查询 Windows 缓存的时序。驱动的只读模拟测试见 [内屏与驱动检查](NATIVE.md)。
 5. 安装后回到 `AfterInstall` 执行 `bash maintenance.sh audit`。脚本只读取状态。实际测试冷启动、连续重启、拖动窗口、视频播放、亮度、触控板手势、扬声器和麦克风、Wi-Fi 重连、蓝牙、插拔 USB 及充放电。记录相同亮度下的空闲功耗后再调整节能策略。
 6. 黑屏或卡死时从保留的安装版启动。必要时按 nullarc 文档卸载，直接使用固件启动菜单选择 Windows Boot Manager 可回到原系统。EFI 切换不会自动撤销已安装的 macOS 驱动、系统服务或固件变量。
 
@@ -49,7 +43,7 @@ sudo ./install.sh --check
 
 ## 更新后恢复
 
-若系统更新删除整个 PhxGPU 目录，先用备用 EFI 启动，检查 `bash maintenance.sh audit` 的结果。使用本套原版加速组件时可在 `AfterInstall` 执行 `sudo bash maintenance.sh restore-plugin`。工具校验原版 ZIP、已安装 PhxAccel 二进制和两个原有链接，只在目标完全缺失时重建插件并检查签名。它拒绝覆盖残留目录或不同版本，不写 NVRAM，不打开 phxboot 开关。自编译版本、引导保护已触发或仍无法加载时请使用对应版本的安装与卸载说明。此工具尚未在 macOS 真机验证。
+若系统更新删除整个 PhxGPU 目录，先用备用 EFI 启动，检查 `bash maintenance.sh audit` 的结果。旧 `restore-plugin` 仅供已有匹配安装的历史版本维护。当前本机不部署或恢复这套旧驱动。工具校验原版 ZIP、已安装 PhxAccel 二进制和两个原有链接，只在目标完全缺失时重建插件并检查签名。它拒绝覆盖残留目录或不同版本，不写 NVRAM，不打开 phxboot 开关。自编译版本、引导保护已触发或仍无法加载时请使用对应版本的安装与卸载说明。此工具尚未在 macOS 真机验证。
 
 ## 开发验证
 
