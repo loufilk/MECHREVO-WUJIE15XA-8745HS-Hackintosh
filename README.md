@@ -1,6 +1,6 @@
 # MECHREVO X5HP4NAG / WUJIE15XA · macOS 27 ARM64 VM 与 Tahoe 26 EFI
 
-**macOS 27.2.1 ARM64** 的 Windows 虚拟机实验见 [Reims-vGPU 实测、启动与复现](tools/reims-arm64/README.md)。这条路径使用独立虚拟盘、QEMU 和 Radeon 780M，无需安装下面的 EFI。镜像、虚拟机身份和本机日志均保留在仓库外。
+**macOS 27.2.1 ARM64** 在 H 255 和 780M 的 Windows 宿主上已显示欢迎动画和语言选择页。使用固定 1280×800 模式，冷启动第 445 秒观察到欢迎画面。尚未完成账户设置、Finder 和 Metal 应用验证。见 [Reims-vGPU 实测、快速恢复与复现](tools/reims-arm64/README.md)。这条路径使用独立虚拟盘和 QEMU，无需安装下面的 EFI。镜像、虚拟机身份和本机日志均保留在仓库外。
 
 ## macOS Tahoe 26 · x86-64 EFI
 

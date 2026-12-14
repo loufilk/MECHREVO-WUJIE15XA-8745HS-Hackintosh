@@ -4,10 +4,11 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import fetch
 import reims27 as lab
+import viewer
 
 
 class Download(unittest.TestCase):
@@ -56,6 +57,118 @@ class Download(unittest.TestCase):
 
 
 class Machine(unittest.TestCase):
+    def test_pause_and_wake_are_bound_to_same_process(self):
+        live = {"pid": 11, "state": "running", "headless": True}
+        with tempfile.TemporaryDirectory(dir=".") as root, \
+                patch.object(lab, "PARKED", Path(root) / "parked.pid"), \
+                patch.object(lab, "pending_eacs", return_value=False), \
+                patch.object(viewer, "Display") as connect:
+            request = connect.return_value.request
+            request.side_effect = [{"status": "running"}, {}, {"status": "paused"},
+                                   {"status": "paused"}, {"status": "paused"}, {},
+                                   {"status": "running"}]
+            lab.manage_pause(live, True)
+            self.assertEqual(lab.PARKED.read_text(), "11")
+            with self.assertRaises(ValueError):
+                lab.manage_pause(dict(live, pid=12), False)
+            self.assertNotIn(call("cont"), request.call_args_list)
+            lab.manage_pause(live, False)
+            self.assertIn(call("cont"), request.call_args_list)
+            self.assertFalse(lab.PARKED.exists())
+
+    def test_no_wake_after_io_error(self):
+        with patch.object(viewer, "Display") as connect:
+            request = connect.return_value.request
+            request.return_value = {"status": "io-error"}
+            with self.assertRaises(ValueError):
+                lab.manage_pause({"pid": 1, "state": "running", "headless": True}, False)
+            request.assert_called_once_with("query-status")
+
+    def test_no_pause_during_eacs(self):
+        with patch.object(viewer, "Display") as connect, \
+                patch.object(lab, "pending_eacs", return_value=True):
+            request = connect.return_value.request
+            request.return_value = {"status": "running"}
+            with self.assertRaises(ValueError):
+                lab.manage_pause({"pid": 1, "state": "running", "headless": True}, True)
+            request.assert_called_once_with("query-status")
+
+    def test_reconnect_never_reboots_live_vm(self):
+        with patch.object(lab, "state", return_value={"state": "running", "headless": True}), \
+                patch.object(lab, "start_vm") as start, patch.object(viewer, "run") as run:
+            lab.open_view("ctl")
+            start.assert_not_called()
+            run.assert_called_once_with("arm27", probe=False)
+
+    def test_probe_never_starts_a_stopped_vm(self):
+        with patch.object(lab, "state", return_value={"state": "stopped"}), \
+                patch.object(lab, "start_vm") as start:
+            with self.assertRaises(ValueError):
+                lab.open_view("ctl", probe=True)
+            start.assert_not_called()
+
+    def test_tablet_bounds(self):
+        pos = viewer.pointer(-1, 800, 1280, 800)
+        self.assertEqual([e["data"]["value"] for e in pos], [0, 32767])
+        self.assertEqual(viewer.pointer(1279, 0, 1280, 800)[0]["data"]["value"], 32767)
+
+    def test_open_only_starts_stopped_vm(self):
+        with patch.object(lab, "state", side_effect=[{"state": "stopped"},
+                                                     {"state": "running", "headless": True}]), \
+                patch.object(lab, "start_vm") as start, patch.object(viewer, "run"):
+            lab.open_view("ctl")
+            start.assert_called_once_with("ctl", headless=True)
+
+    def test_headless_diagnosis_keeps_guest_reboots(self):
+        with patch.object(lab, "state", return_value={"state": "stopped"}), \
+                patch.object(lab, "pending_eacs", return_value=False), \
+                patch.object(lab, "check_command"), patch.object(lab, "resources"), \
+                patch.object(lab, "invoke") as run:
+            lab.start_vm("ctl", headless=True)
+            run.assert_called_with("ctl", "start", "arm27", "--headless")
+            with self.assertRaises(ValueError):
+                lab.start_vm("ctl", first=True)
+
+    def test_initial_boot_must_exit_on_reset(self):
+        with patch.object(lab, "state", return_value={"state": "stopped"}), \
+                patch.object(lab, "pending_eacs", return_value=True), \
+                patch.object(lab, "check_command"), patch.object(lab, "resources"), \
+                patch.object(lab, "invoke") as run:
+            lab.start_vm("ctl", first=True)
+            run.assert_called_with("ctl", "start", "arm27", "--headless", "--extra-args=-no-reboot")
+            with self.assertRaises(ValueError):
+                lab.start_vm("ctl")
+
+    def test_bootstrap_waits_for_shutdown(self):
+        live = {"state": "running", "headless": True, "pid": 42}
+        with tempfile.TemporaryDirectory(dir=".") as root, \
+                patch.object(lab, "VM", Path(root)), patch.object(lab, "start_vm") as start, \
+                patch.object(lab, "state", side_effect=[live, live, {"state": "stopped"}]), \
+                patch.object(lab, "invoke") as run, patch("time.sleep") as wait:
+            lab.bootstrap("ctl", "restore")
+            self.assertEqual(wait.call_count, 2)
+            self.assertEqual(start.call_args_list, [call("ctl", first=True), call("ctl", headless=True)])
+            run.assert_called_once_with("restore", "finish-eacs", Path(root).resolve())
+
+    def test_bootstrap_aborts_on_pid_change(self):
+        live = {"state": "running", "headless": True, "pid": 42}
+        with tempfile.TemporaryDirectory(dir=".") as root, \
+                patch.object(lab, "VM", Path(root)), patch.object(lab, "start_vm"), \
+                patch.object(lab, "state", side_effect=[live, dict(live, pid=43)]), \
+                patch.object(lab, "invoke") as run, patch("time.sleep"):
+            with self.assertRaises(ValueError):
+                lab.bootstrap("ctl", "restore")
+            run.assert_not_called()
+
+    def test_eacs_marker_pair(self):
+        with tempfile.TemporaryDirectory(dir=".") as root, patch.object(lab, "VM", Path(root)):
+            self.assertFalse(lab.pending_eacs())
+            (lab.VM / "aux.pre-eacs").touch()
+            with self.assertRaises(ValueError):
+                lab.pending_eacs()
+            (lab.VM / "isc.pre-eacs").touch()
+            self.assertTrue(lab.pending_eacs())
+
     def test_running_or_unknown_fails_closed(self):
         for row in (None, {"state": "broken"}, {"state": "paused"}, {"state": "running"},
                     {"state": "stopped", "pid": 777}):

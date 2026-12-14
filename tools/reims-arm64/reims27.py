@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from zipfile import ZipFile
 
@@ -23,6 +24,7 @@ FIRMWARE_SHA = "617ac54c841c8f2a7342ae064d58c9b9f306fba89760dabb39cd1b8ce775985b
 FIRMWARE = Path("data/ambrosia/ambrosia-0.1.3.bin")
 NAME = "arm27"
 VM = Path("vm")
+PARKED = Path("parked.pid")
 GiB = 1024**3
 
 
@@ -137,11 +139,96 @@ def create(ctl, restore):
            "--network", "true", "--ssh-port", "0", "--audio", "false")
 
 
+def pending_eacs():
+    markers = [(VM / name).is_file() for name in ("isc.pre-eacs", "aux.pre-eacs")]
+    if any(markers) and not all(markers):
+        raise ValueError("Incomplete EACS backup. Check restore.log before proceeding.")
+    return all(markers)
+
+
+def start_vm(ctl, first=False, headless=False):
+    require_stopped(state(ctl))
+    if first != pending_eacs():
+        raise ValueError("Check EACS stage. Use first-boot before finish-eacs, start afterwards.")
+    flags = ["--headless"] if first or headless else []
+    if first:
+        flags.append("--extra-args=-no-reboot")
+    check_command(invoke(ctl, "command", NAME, *flags, capture=True))
+    resources(10)
+    invoke(ctl, "start", NAME, *flags)
+
+
+def bootstrap(ctl, restore):
+    """Only automate a fresh VM. Recoveries and repeated EACS stay explicit."""
+    if (VM / "logs/qemu.log").exists():
+        raise ValueError("Previous boot found. Check status and use the manual steps.")
+    start_vm(ctl, first=True)
+    row = state(ctl)
+    if not row or not row.get("headless") or not row.get("pid") or row["state"] != "running":
+        raise ValueError("Could not confirm the initial headless boot")
+    pid = row["pid"]
+    print("Waiting for initial guest reset. Interrupting this wait leaves QEMU running.", flush=True)
+    while row and row["state"] == "running" and row.get("pid") == pid:
+        time.sleep(10)
+        row = state(ctl)
+    require_stopped(row)
+    invoke(restore, "finish-eacs", VM.resolve())
+    start_vm(ctl, headless=True)
+    print("Waiting for guest setup in the background. Use open to connect.")
+
+
+def manage_pause(row, pause):
+    """Only resume pauses requested here for this particular QEMU process."""
+    if not row or row["state"] != "running" or not row.get("headless") or not row.get("pid"):
+        raise ValueError("Expected a running headless VM")
+    import viewer
+    display = viewer.Display(NAME)
+    status = display.request("query-status")["status"]
+    pid = str(row["pid"])
+    if pause:
+        if pending_eacs() or status != "running":
+            raise ValueError("Cannot pause during provisioning or when not running")
+        PARKED.write_text(pid, encoding="ascii")
+        display.request("stop")
+        expected = "paused"
+    elif status == "paused" and PARKED.is_file() and PARKED.read_text(encoding="ascii") == pid:
+        display.request("cont")
+        expected = "running"
+    elif status == "running":
+        return
+    else:
+        raise ValueError(f"Not a pause requested by this lab: {status}")
+    if display.request("query-status")["status"] != expected:
+        raise ValueError(f"QEMU did not report {expected}")
+    if not pause:
+        PARKED.unlink(missing_ok=True)
+    print(f"QEMU {expected}", flush=True)
+
+
+def open_view(ctl, probe=False):
+    """Attach to an existing guest, only cold-start a stopped, initialized VM."""
+    row = state(ctl)
+    if not probe and row and row["state"] == "stopped":
+        start_vm(ctl, headless=True)
+        row = state(ctl)
+    if not row or row["state"] != "running":
+        raise ValueError("Check VM status before opening the display")
+    if not row.get("headless"):
+        print("The Reims vGPU window is already open. Use it on the Windows taskbar.")
+        return
+    import viewer
+    if PARKED.exists() and not probe:
+        manage_pause(row, False)
+    viewer.run(NAME, probe=probe)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(r"D:\Reims-macOS27\work\reims"))
     parser.add_argument("action", choices=["prepare", "download", "create", "first-boot",
-                                          "finish-eacs", "start", "status", "stop", "check"])
+                                          "finish-eacs", "start", "status", "stop", "check",
+                                          "bootstrap", "start-headless", "view", "open", "probe",
+                                          "park", "wake"])
     args = parser.parse_args()
     if sys.platform != "win32" or sys.version_info < (3, 11):
         parser.error("Requires Windows and Python 3.11+")
@@ -160,34 +247,43 @@ def main():
     if action == "create":
         create(ctl, restore)
         return
+    if action in ("open", "probe"):
+        open_view(ctl, probe=action == "probe")
+        return
     row = state(ctl)
     if action == "status":
+        if row and row.get("headless") and row.get("pid"):
+            import viewer
+            row["qemu"] = viewer.Display(NAME).request("query-status")["status"]
         print(json.dumps(row, ensure_ascii=False, indent=2))
         return
-    if action == "stop":
+    if action in ("park", "wake"):
+        manage_pause(row, action == "park")
+        return
+    if action in ("stop", "view"):
         if not row or row["state"] != "running":
             raise ValueError("VM not running")
-        invoke(ctl, "stop", NAME, "--timeout", "0")
+        if row.get("headless") and PARKED.exists():
+            manage_pause(row, False)
+        if action == "view":
+            invoke(ctl, "view", NAME)
+        else:
+            invoke(ctl, "stop", NAME, "--timeout", "0")
         return
     require_stopped(row)
-    initial = (VM / "isc.pre-eacs").is_file() and (VM / "aux.pre-eacs").is_file()
+    if action == "bootstrap":
+        bootstrap(ctl, restore)
+        return
     if action == "finish-eacs":
-        if not initial:
+        if not pending_eacs():
             raise ValueError("No pending EACS restore")
         invoke(restore, "finish-eacs", VM.resolve())
         return
-    if action == "first-boot" and not initial:
-        raise ValueError("No pending EACS. Use start.")
-    if action == "start" and initial:
-        raise ValueError("Pending EACS. Run first-boot or finish-eacs first.")
-    flags = ["--headless", "--extra-args=-no-reboot"] if action == "first-boot" else []
-    command = invoke(ctl, "command", NAME, *flags, capture=True)
-    check_command(command)
     if action == "check":
+        check_command(invoke(ctl, "command", NAME, capture=True))
         print("Windows x64 -> ARM64 vmapple, MTTCG, shared RAM, Reims GPU, no hostfwd")
         return
-    resources(10)
-    invoke(ctl, "start", NAME, *flags)
+    start_vm(ctl, first=action == "first-boot", headless=action == "start-headless")
 
 
 if __name__ == "__main__":
