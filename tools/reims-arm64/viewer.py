@@ -23,6 +23,7 @@ class Display:
             raise ValueError("QMP path too long")
         if self.request("query-name").get("name") != name:
             raise ValueError("Different VM on QMP socket")
+        self.name = name
 
     def request(self, command, **arguments):
         # CPython on Windows can create an AF_UNIX socket, but its connect()
@@ -144,7 +145,7 @@ class Viewer:
         self.last_input = time.perf_counter()
         self.label = tk.Label(window, bd=0, highlightthickness=0, bg="black")
         self.label.pack()
-        window.title("Reims • arm27   |   Alt = ⌘   |   Close to disconnect")
+        window.title(f"Reims • {display.name}   |   Alt = ⌘   |   Close to disconnect")
         window.resizable(False, False)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.label.bind("<Motion>", self.motion)

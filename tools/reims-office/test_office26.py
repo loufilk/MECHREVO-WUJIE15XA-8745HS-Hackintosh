@@ -1,0 +1,53 @@
+import tempfile
+from pathlib import Path
+import unittest
+
+import office26 as ctl
+
+
+class LaunchTests(unittest.TestCase):
+    def test_real_accelerator_required(self):
+        good = " -accel 'whpx,nested-virt=off' -smp 6 -m 8192M "
+        ctl.verify_command(good)
+        for extra in (" -accel tcg", " cache.no-flush=on", " cache=unsafe", " id=installer,",
+                      " -device usb-host", " hostfwd=tcp", r" \\.\PhysicalDrive0"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                ctl.verify_command(good + extra)
+        with self.assertRaises(ValueError):
+            ctl.verify_command(" -accel tcg,thread=multi ")
+
+    def test_memory_headroom(self):
+        ctl.capacity(12400,10400,17000,8192)
+        for params in [(9300,11500,20000),(14000,4000,21000),(13000,11000,11000)]:
+            with self.subTest(params=params),self.assertRaises(ValueError):
+                ctl.capacity(*params,8192)
+
+    def test_ambiguous_name(self):
+        target = Path.cwd().resolve()
+        row = dict(name="x",dir=target)
+        self.assertEqual(ctl.registry([row], "x", target),row)
+        for case in [[],[row,row],[dict(row,dir=target.parent)]]:
+            with self.assertRaises(ValueError):
+                ctl.registry(case,"x",target)
+
+    def test_validate_disk_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp).resolve()
+            q=dict(opencore="opencore.qcow2",firmware_code="OVMF_CODE.fd",
+                   firmware_vars="OVMF_VARS.fd",disk_controller="nvme")
+            cfg=dict(name="office26",graphics="reims-vgpu",gpu={"select":"1002:1900"},
+                     profile="q35-x86_64",disk="disk.qcow2",disk_format="qcow2",q35=q)
+            for f in ["disk.qcow2","opencore.qcow2","OVMF_CODE.fd","OVMF_VARS.fd"]:
+                (directory/f).touch()
+            ctl.validate(cfg,directory)
+            for extra in [dict(disk="../disk.qcow2"),dict(extra_args=["-drive"]),
+                          dict(q35=dict(q,installer="installer.img")),
+                          dict(profile="vmapple-arm64"),dict(disk_format="raw")]:
+                with self.assertRaises(ValueError):
+                    ctl.validate(cfg|extra,directory)
+            with self.assertRaises(ValueError):
+                ctl.local(directory,"../another")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,4 @@
-// ARM64 macOS Metal smoke test. No Xcode installation, private API or network.
+// macOS ARM64 and x86-64 Metal smoke test. No Xcode installation, private API or network.
 // Public Objective-C methods dispatched at runtime for cross-building without an SDK.
 #include <dlfcn.h>
 #include <math.h>

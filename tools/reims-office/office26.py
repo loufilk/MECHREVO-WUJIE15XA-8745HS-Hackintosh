@@ -1,0 +1,179 @@
+"""Host-side controller for an installed, local Tahoe/WHPX lab. Python 3.11+."""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+NAME = "office26"
+KIT = "reims-vgpu-2026-12-12.d06718d-windows-x86_64"
+QEMU = "qemu/bin/qemu-system-x86_64.exe"
+CTL = "bin/reims-ctl.exe"
+HASHES = {
+    CTL: "3ab3d68dfca50379c5e0e686696754c6ec6289a8f2e99c9f82e140bf023712d6",
+    QEMU: "aa5b6bae4e9a8584b68c85554fb1d66f496bb8c111078dd2c51d684d634015f8",
+}
+MIB = 1024**2
+TOOL = Path(__file__).resolve().parent
+
+
+def local(root, relative):
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Path leaves the lab: {relative}")
+    return path
+
+
+def paths(work):
+    work = work.resolve(strict=True)
+    if not re.fullmatch(r"[D-Zd-z]:", work.drive):
+        raise ValueError("Use a local data drive, e.g. D:")
+    root = local(work, "office")
+    kit = local(work, "reims/chain/" + KIT)
+    for binary, digest in HASHES.items():
+        with local(kit, binary).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError(f"Unexpected build: {binary}")
+    env = os.environ.copy()
+    for k in list(env):
+        if k.startswith("REIMS_CTL_"):
+            del env[k]
+    for key, rel in {"REIMS_CTL_CONFIG_DIR": "conf", "REIMS_CTL_DATA_DIR": "data",
+                     "XDG_CACHE_HOME": "cache", "TEMP": "tmp", "TMP": "tmp"}.items():
+        env[key] = str(local(root, rel))
+    env["REIMS_CTL_QEMU"] = str(kit/QEMU)
+    env["PATH"] = os.pathsep.join([str(kit/"bin"), str(kit/"qemu/bin"), env["PATH"]])
+    return root, kit/CTL, env
+
+
+def registry(rows, name, directory):
+    matches = [r for r in rows if r["name"] == name]
+    if len(matches) != 1 or Path(matches[0]["dir"]).resolve() != directory:
+        raise ValueError("Missing, ambiguous or redirected VM")
+    return matches[0]
+
+
+def validate(config, directory):
+    if (config["name"], config["profile"], config["graphics"], config["gpu"]["select"]) != (
+            NAME, "q35-x86_64", "reims-vgpu", "1002:1900"):
+        raise ValueError("Expected the x86-64 Radeon 780M lab")
+    q = config["q35"]
+    if q.get("installer"):
+        raise ValueError("Installer attached. Finish installation and eject it before daily use.")
+    if config.get("extra_args") or config.get("env") or config.get("usb"):
+        raise ValueError("Review custom devices or environment before starting")
+    for rel, target in [(config["disk"], "disk.qcow2"), (q["opencore"], "opencore.qcow2"),
+                        (q["firmware_code"], "OVMF_CODE.fd"), (q["firmware_vars"], "OVMF_VARS.fd")]:
+        if rel != target or not local(directory, rel).is_file():
+            raise ValueError("Unexpected or missing lab disk")
+    if config["disk_format"] != "qcow2" or q["disk_controller"] != "nvme":
+        raise ValueError("Expected a qcow2 NVMe system disk")
+
+
+def verify_command(command):
+    # Do not log the whole command. It contains private VM identifiers.
+    accelerators = re.findall(r"(?:^|\s)-accel\s+['\"]?([^'\"\s]+)", command)
+    if accelerators != ["whpx,nested-virt=off"]:
+        raise ValueError("Expected one WHPX accelerator, with no fallback")
+    if re.search(r"physicaldrive|hostfwd=|guestfwd=|usb-host|cache.no-flush=on|"
+                 r"cache=unsafe|id=installer,|\baccel=tcg\b", command, re.I):
+        raise ValueError("Unexpected forwarding, unsafe disk settings or device")
+
+
+class Memory(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+        (n, ctypes.c_uint64) for n in ("total", "physical", "limit", "commit",
+                                      "virtual", "free_virtual", "extended")]
+
+
+def resources():
+    m = Memory()
+    m.length = ctypes.sizeof(m)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        raise ctypes.WinError()
+    return m.physical // MIB, m.commit // MIB
+
+
+def capacity(physical, commit, free_disk, guest):
+    if min(physical, commit) < guest + 2048:
+        raise ValueError(f"Not enough host headroom for {guest} MiB. Free/commit {physical}/{commit} MiB")
+    if free_disk < 16*1024:
+        raise ValueError("Less than 16 GiB of disk space available")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, default=Path(r"D:\Reims-macOS27\work"))
+    parser.add_argument("action", choices=["status", "check", "open", "headless", "view", "stop"])
+    args = parser.parse_args()
+    if sys.platform != "win32":
+        parser.error("Windows x64 is required")
+    root, ctl, env = paths(args.work)
+    os.chdir(root)
+    os.environ.update({k: env[k] for k in ("TMP","TEMP")})
+    directory = local(root, NAME)
+
+    def call(*cmd, capture=False, environment=env):
+        r = subprocess.run([ctl, *cmd], env=environment, check=True, encoding="utf8",
+                           errors="replace", stdout=subprocess.PIPE if capture else None)
+        return r.stdout
+
+    def state():
+        return registry(json.loads(call("list", "--json", capture=True)), NAME, directory)
+
+    row = state()
+    action = args.action
+    with local(directory, "vm.toml").open("rb") as f:
+        config = tomllib.load(f)
+    if action == "status":
+        print(json.dumps({k: row.get(k) for k in ("name","state","pid","headless")} |
+                         {"installer_attached": bool(config["q35"].get("installer")),
+                          "free_and_commit_mib": resources()}))
+        return
+    if action == "stop":
+        if row["state"] != "running" or not row.get("pid"):
+            raise ValueError("VM is not running")
+        call("stop", NAME, "--timeout", "0")
+        return
+    if row["state"] == "stopped" and not row.get("pid") and action != "view":
+        validate(config, directory)
+        other = local(root.parent, "reims")
+        if (other/"conf").is_dir():
+            arm_env = env | {"REIMS_CTL_CONFIG_DIR":str(other/"conf"),
+                             "REIMS_CTL_DATA_DIR":str(other/"data"),
+                             "REIMS_CTL_QEMU":str(Path(env["REIMS_CTL_QEMU"]).with_name(
+                                 "qemu-system-aarch64.exe"))}
+            for arm in json.loads(call("list", "--json", capture=True, environment=arm_env)):
+                if arm["name"] == "arm27" and (arm["state"] != "stopped" or arm["pid"]):
+                    raise ValueError("ARM lab is active. Shut it down normally first.")
+        capacity(*resources(), shutil.disk_usage(root).free // MIB, config["memory_mib"])
+        flags = ["--headless"] if action == "headless" else []
+        verify_command(call("command", NAME, *flags, capture=True))
+        if action == "check":
+            print("WHPX, NVMe, RAM and launch flags checked (no guest boot)")
+            return
+        call("start", NAME, *flags)
+        time.sleep(2)
+        row = state()
+        if row["state"] != "running":
+            raise ValueError("VM exited on startup. Check office26/logs locally.")
+        return
+    if action not in ("view", "open") or row["state"] != "running" or not row.get("pid"):
+        raise ValueError("Expected a stopped VM for check/start or a live VM for viewing")
+    if not row["headless"]:
+        print("The Reims window is already open.")
+        return
+    sys.path.insert(0, str(TOOL.parent/"reims-arm64"))
+    import viewer
+    viewer.run(NAME)
+
+
+if __name__ == "__main__":
+    main()

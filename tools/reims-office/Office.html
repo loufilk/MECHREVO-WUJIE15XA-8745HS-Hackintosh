@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Office26 本地滚动与多窗格测试</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f9;color:#233443;font:15px system-ui}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0} header{display:flex;align-items:center;justify-content:space-between;gap:18px}
+button{padding:9px 18px;border-radius:7px;border:0;color:white;background:#006555;font:inherit}
+button:disabled{opacity:.6} section{display:grid;grid-template-columns:2fr 1fr;gap:18px;margin-top:16px}
+article,aside{height:58vh;overflow:auto;padding:14px;background:white;border:1px solid #d2d8df;border-radius:9px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{text-align:left;padding:9px;border-bottom:1px solid #d2d8df}
+thead{position:sticky;top:-14px;background:#e8f1f5}td:last-child{color:#006555}
+aside p{padding:10px;background:#eff7f1;border-radius:8px;margin:10px 0}
+aside p:nth-child(even){background:#f3f4f9}
+output{display:block;font-size:18px;font-weight:600;color:#03493d;margin:14px 0}
+small{color:#546675}
+</style>
+<main>
+<header><h1>多窗格滚动测试</h1><button id="start">重新测试</button></header>
+<output aria-live="polite" id="result">准备本地样本中</output>
+<small>仅使用合成数据。保持本页在前台。预热 2 秒后，连续滚动表格 12 秒，同时刷新消息和表内数据。</small>
+<section><article id="sheet"><table><thead><tr><th>编号</th><th>项目</th><th>进度</th><th>状态</th></tr></thead>
+<tbody id="rows"></tbody></table></article><aside id="messages" aria-label="模拟消息"></aside></section>
+<p><small>帧间隔取自浏览器 requestAnimationFrame 回调。结果受浏览器节能策略影响，不能代表显示器实测帧率。任意切到后台会终止本轮。</small></p>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const start=$('start'), sheet=$('sheet'), rows=$('rows'), messages=$('messages'), result=$('result');
+const topics=['浏览器兼容性','多窗口布局','会议音视频','群组消息','文档协作'];
+for(let i=0;i<900;i++){
+  const row=rows.insertRow();
+  [String(i+1).padStart(3,'0'),topics[i%5],(i*37%100)+'%',i%3?'待复核':'已记录']
+    .forEach(t=>row.insertCell().textContent=t);
+}
+function addMessage(i){
+  const msg=document.createElement('p');
+  msg.textContent='进度更新 '+String(i+1).padStart(3,'0')+'  ·  '+topics[i%5]+'，已同步本轮样本。';
+  messages.append(msg);
+  if(messages.children.length>60)messages.firstChild.remove();
+  messages.scrollTop=messages.scrollHeight;
+}
+function run(){
+  if(document.hidden||start.disabled)return;
+  start.disabled=true;
+  messages.replaceChildren();
+  for(let i=0;i<30;i++)addMessage(i);
+  let origin,prev,step=-1,invalid=false;
+  const times=[];
+  function invalidate(){if(document.hidden)invalid=true}
+  document.addEventListener('visibilitychange',invalidate);
+  function finish(message){
+    start.disabled=false;
+    document.removeEventListener('visibilitychange',invalidate);
+    result.textContent=message;
+  }
+  function frame(t){
+    if(invalid||document.hidden)return finish('页面曾在后台，本轮作废，请重新测试。');
+    if(origin===undefined)origin=t;
+    const ms=t-origin;
+    if(ms>=2000 && prev!==undefined)times.push(t-prev);
+    if(ms>=14000){
+      if(times.length<2)return finish('回调样本不足，未通过。');
+      const fps=times.length*1000/times.reduce((a,b)=>a+b,0);
+      const p95=times.sort((a,b)=>a-b)[Math.ceil(times.length*.95)-1];
+      finish('回调 '+fps.toFixed(1)+' 次/秒　P95 '+p95.toFixed(1)+' ms　超过 50 ms 的间隔 '+times.filter(n=>n>50).length+' / '+times.length);
+      return;
+    }
+    prev=t;
+    const target=ms*1.8;
+    sheet.scrollTop=target;
+    const n=Math.floor(ms/100);
+    if(n!==step){
+      step=n;
+      if(!(step%2))addMessage(30+step/2);
+      const j=Math.floor(target/rows.rows[0].offsetHeight);
+      for(let k=0;k<12;k++)rows.rows[(j+k)%900].cells[2].textContent=((n+k*7)%100)+'%';
+      if(!(step%10))result.textContent=ms<2000?'预热中':'采样中　'+Math.ceil((14000-ms)/1000)+' 秒';
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+start.onclick=run;
+window.addEventListener('load',()=>setTimeout(run,750));
+</script></html>
