@@ -33,6 +33,9 @@ def main():
     name = 'builder26'
     vm = lab.local(root, name)
     def call(*args, capture=False):
+        if args[0] == ctl:
+            lab.require_migrations(lab.local(root, 'conf'), initializing=(
+                args[1:] == ('list','--json') and not (root/'golden27').exists() and not vm.exists()))
         return subprocess.run(args, env=env, cwd=root, check=True, encoding='utf8',
                               errors='replace', stdout=subprocess.PIPE if capture else None).stdout
     def check(path, gib):

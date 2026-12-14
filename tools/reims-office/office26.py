@@ -60,6 +60,25 @@ def paths(work, lab="office"):
     return root, kit/CTL, env
 
 
+def require_migrations(conf, *, initializing=False):
+    """Even `list` in d06718d migrates every registered VM before reading it.
+
+    A new *empty* registry may be initialized by the pinned ctl itself. Never
+    manufacture a record, accept a missing one on a clone, or migrate an EFI
+    containing HAO's custom kexts (migration 4 would rebuild that image).
+    """
+    record = local(conf, "migrations.toml")
+    if initializing and not record.exists() and not (conf/"vms.toml").exists():
+        return
+    try:
+        with record.open("rb") as f:
+            data = tomllib.load(f)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Missing or unreadable migration record. Restore the matching lab config.") from exc
+    if data != {"done": 7, "deferred": []} or type(data["done"]) is not int:
+        raise ValueError("Unexpected migration state for d06718d. No automatic EFI conversion allowed.")
+
+
 def registry(rows, name, directory):
     matches = [r for r in rows if r["name"] == name]
     if len(matches) != 1 or Path(matches[0]["dir"]).resolve() != directory:
@@ -147,6 +166,7 @@ def main():
     directory = local(root, name)
 
     def call(*cmd, capture=False, environment=env):
+        require_migrations(Path(environment["REIMS_CTL_CONFIG_DIR"]))
         r = subprocess.run([ctl, *cmd], env=environment, check=True, encoding="utf8",
                            errors="replace", stdout=subprocess.PIPE if capture else None)
         return r.stdout

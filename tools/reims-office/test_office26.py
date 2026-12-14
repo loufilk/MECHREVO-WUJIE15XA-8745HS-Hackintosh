@@ -44,6 +44,28 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(params=params),self.assertRaises(ValueError):
                 ctl.capacity(*params,8192)
 
+    def test_guard_against_automatic_boot_image_replacement(self):
+        with tempfile.TemporaryDirectory() as d:
+            conf = Path(d).resolve()
+            with self.assertRaises(ValueError):
+                ctl.require_migrations(conf)
+            ctl.require_migrations(conf, initializing=True)
+            (conf/"vms.toml").touch()
+            with self.assertRaises(ValueError):
+                ctl.require_migrations(conf, initializing=True)
+            path = conf/"migrations.toml"
+            for text in ["", "[", "done=7", "done=7.0", "done=3", "done=8", "done=7\nother=1"]:
+                path.write_text(text+"\ndeferred=[]")
+                if text == "done=7":
+                    ctl.require_migrations(conf)
+                else:
+                    with self.subTest(state=text), self.assertRaises(ValueError):
+                        ctl.require_migrations(conf)
+            path.write_text('done=7\ndeferred=["pending"]')
+            with self.assertRaises(ValueError):
+                ctl.require_migrations(conf)
+            self.assertEqual(path.read_text(), 'done=7\ndeferred=["pending"]')
+
     def test_ambiguous_name(self):
         target = Path.cwd().resolve()
         row = dict(name="x",dir=target)

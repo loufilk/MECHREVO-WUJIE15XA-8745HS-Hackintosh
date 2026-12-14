@@ -49,6 +49,8 @@ def main():
     img = Path(env['REIMS_CTL_QEMU']).with_name('qemu-img.exe')
     check(img, IMG)
     def run(*args):
+        if args[0] == ctl:
+            lab.require_migrations(lab.local(root, 'conf'))
         return subprocess.run(args, env=env, cwd=root, check=True, capture_output=True, encoding='utf8',
                               errors='replace').stdout
     def disk(path, size):
