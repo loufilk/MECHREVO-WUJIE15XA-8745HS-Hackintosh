@@ -444,7 +444,7 @@
 				<key>BundlePath</key>
 				<string>AMFIPass.kext</string>
 				<key>Comment</key>
-				<string>DOWNLOAD SEPARATELY (see README) - AMFIPass - amfi=0x80 下保持签名校验类 App 可用</string>
+				<string>DOWNLOAD SEPARATELY (see README) - AMFIPass 1.4.1</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -750,7 +750,7 @@
 				<key>BundlePath</key>
 				<string>AirportMtkWlan.kext</string>
 				<key>Comment</key>
-				<string>MT7921K / RZ608 Wi-Fi (Tahoe, v2.0.0)</string>
+				<string>MediaTek MT7921 / MT7922 Wi-Fi (Tahoe)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -786,7 +786,7 @@
 				<key>BundlePath</key>
 				<string>SimpleMtkBtFw.kext</string>
 				<key>Comment</key>
-				<string>RZ608 蓝牙固件加载器</string>
+				<string>MediaTek Bluetooth firmware</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -804,7 +804,7 @@
 				<key>BundlePath</key>
 				<string>SimpleMtkBtPatcher.kext</string>
 				<key>Comment</key>
-				<string>SimpleMtkBt 兼容性补丁 (Lilu 插件)</string>
+				<string>SimpleMtkBt compatibility plugin (Lilu)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -2273,6 +2273,8 @@
 				<string></string>
 				<key>Enabled</key>
 				<true/>
+				<key>HideVerbose</key>
+				<false/>
 				<key>LoadEarly</key>
 				<false/>
 				<key>Path</key>
@@ -2285,6 +2287,8 @@
 				<string></string>
 				<key>Enabled</key>
 				<true/>
+				<key>HideVerbose</key>
+				<false/>
 				<key>LoadEarly</key>
 				<false/>
 				<key>Path</key>
@@ -2297,6 +2301,8 @@
 				<string></string>
 				<key>Enabled</key>
 				<true/>
+				<key>HideVerbose</key>
+				<false/>
 				<key>LoadEarly</key>
 				<false/>
 				<key>Path</key>
@@ -2308,7 +2314,9 @@
 				<key>Comment</key>
 				<string></string>
 				<key>Enabled</key>
-				<true/>
+				<false/>
+				<key>HideVerbose</key>
+				<false/>
 				<key>LoadEarly</key>
 				<false/>
 				<key>Path</key>
@@ -2321,6 +2329,8 @@
 				<string></string>
 				<key>Enabled</key>
 				<true/>
+				<key>HideVerbose</key>
+				<false/>
 				<key>LoadEarly</key>
 				<false/>
 				<key>Path</key>

@@ -1,4 +1,10 @@
-# MECHREVO WUJIE15XA (Ryzen 7 8745HS) — macOS Tahoe OpenCore EFI
+# MECHREVO X5HP4NAG / WUJIE15XA · macOS Tahoe 26
+
+**无界 15X Pro，Ryzen 7 H 255，Radeon 780M** 请从 [X5HP4NAG 构建和验证指南](tools/x5hp4nag/README.md) 开始。此分支加入了本机固件专用的触控板补丁、安装和加速两套配置、依赖校验与升级恢复工具。已在 Windows 上完成静态检查和 ACPI 模拟，尚未通过 macOS 真机验证。
+
+仓库根目录的 `EFI/` 仍是 8745HS 的模板。H 255 使用 `python tools/x5hp4nag/build.py` 在本地构建，不能直接复制模板。以下功能实测记录来自[原作者的 15XA](https://github.com/QiRanChenk/MECHREVO-WUJIE15XA-8745HS-Hackintosh)，不代表 H 255 的测试结果。
+
+## 原机型 WUJIE15XA · Ryzen 7 8745HS
 
 机械革命 无界15XA（R7 8745HS / Radeon 780M）安装 macOS 26 Tahoe 的 OpenCore 1.0.8 EFI。
 English summary at the bottom.

@@ -1,0 +1,7 @@
+EFI/OC/Kexts/**/Info.plist text eol=lf
+EFI/OC/Kexts/**/CodeResources text eol=lf
+*.dsl text eol=lf
+*.aml binary
+*.efi binary
+*.sh text eol=lf
+tools/x5hp4nag/*.py text eol=lf
