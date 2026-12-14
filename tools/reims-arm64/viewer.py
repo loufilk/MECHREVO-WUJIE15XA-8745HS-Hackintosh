@@ -48,8 +48,9 @@ class Display:
                 return reply["return"]
 
     def frame(self, path):
-        self.request("screendump", device="gfx", head=0, filename=str(path), format="png")
-        return tk.PhotoImage(file=str(path), format="png")
+        fmt = path.suffix[1:]
+        self.request("screendump", device="gfx", head=0, filename=str(path), format=fmt)
+        return tk.PhotoImage(file=str(path), format=fmt)
 
     def send(self, events):
         self.request("input-send-event", device="gfx", head=0, events=events)
@@ -85,11 +86,29 @@ KEYS = {
 BUTTONS = {1: "left", 2: "middle", 3: "right"}
 
 
+def frame_path(directory):
+    # Mark the shared scratch file as temporary before QEMU opens it. The OS can
+    # cache writes until deletion. Under memory pressure it may still page them.
+    path = Path(directory).resolve() / "guest.ppm"
+    path.touch()
+    if os.name == "nt" and ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x100):
+        return path
+    return path.with_suffix(".png")
+
+
+def refresh_delay(elapsed_ms, idle_s):
+    # Include the actual capture + Tk decode in each period.
+    period = 85 if idle_s < 3 else 165 if idle_s < 10 else 450
+    return max(8, int(period - elapsed_ms))
+
+
 class Viewer:
     def __init__(self, window, display, path):
         self.window, self.display, self.path = window, display, path
         self.held, self.buttons = set(), set()
         self.pending = None
+        self.timer = None
+        self.last_input = time.perf_counter()
         self.label = tk.Label(window, bd=0, highlightthickness=0, bg="black")
         self.label.pack()
         window.title("Reims • arm27   |   Alt = ⌘   |   Close to disconnect")
@@ -109,18 +128,31 @@ class Viewer:
         self.window.update_idletasks()
 
     def tick(self):
+        self.timer = None
+        started = time.perf_counter()
         try:
             if self.pending:
                 self.display.send(self.pending)
                 self.pending = None
             if self.window.state() == "normal":
                 self.paint()
-            self.window.after(160, self.tick)
+            now = time.perf_counter()
+            delay = refresh_delay((now - started) * 1000, now - self.last_input)
+            self.timer = self.window.after(delay, self.tick)
         except (OSError, ValueError, tk.TclError):
             self.window.title("Reims • disconnected — check VM status")
             self.close()
 
+    def activity(self):
+        # Never wait through the idle interval for the first new input.
+        now = time.perf_counter()
+        if self.timer is not None and now - self.last_input >= 3:
+            self.window.after_cancel(self.timer)
+            self.timer = self.window.after(8, self.tick)
+        self.last_input = now
+
     def motion(self, event):
+        self.activity()
         self.pending = pointer(event.x, event.y, self.image.width(), self.image.height())
 
     def click(self, event, down):
@@ -133,11 +165,13 @@ class Viewer:
         (self.buttons.add if down else self.buttons.discard)(code)
 
     def wheel(self, event):
+        self.activity()
         code = "wheel-up" if event.delta > 0 else "wheel-down"
         self.display.send([button(code, True)])
         self.display.send([button(code, False)])
 
     def press(self, event, down):
+        self.activity()
         code = KEYS.get(event.keycode)
         if code and (code in self.held) != down:
             self.display.send([key(code, down)])
@@ -164,7 +198,7 @@ def run(name, probe=False):
     window = tk.Tk()
     window.withdraw()
     with tempfile.TemporaryDirectory(prefix="display-", dir="tmp") as temp:
-        path = Path(temp).resolve() / "guest.png"
+        path = frame_path(temp)
         viewer = Viewer(window, display, path)
         viewer.paint()
         if probe:
@@ -173,5 +207,5 @@ def run(name, probe=False):
             viewer.close()
             return
         window.deiconify()
-        window.after(160, viewer.tick)
+        viewer.timer = window.after(85, viewer.tick)
         window.mainloop()

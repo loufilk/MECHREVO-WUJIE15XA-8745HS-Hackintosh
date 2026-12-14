@@ -5,3 +5,5 @@ EFI/OC/Kexts/**/CodeResources text eol=lf
 *.efi binary
 *.sh text eol=lf
 tools/x5hp4nag/*.py text eol=lf
+tools/reims-arm64/metal/*.command text eol=lf
+tools/reims-arm64/metal/*.c text eol=lf

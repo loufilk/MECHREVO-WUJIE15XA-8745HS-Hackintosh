@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import fetch
 import reims27 as lab
@@ -57,6 +57,39 @@ class Download(unittest.TestCase):
 
 
 class Machine(unittest.TestCase):
+    def test_input_interrupts_idle_refresh_only_once(self):
+        obj = viewer.Viewer.__new__(viewer.Viewer)
+        obj.window = Mock()
+        obj.last_input = 1
+        obj.timer = "old"
+        with patch.object(viewer.time, "perf_counter", side_effect=[12, 12.03]):
+            obj.activity()
+            obj.activity()
+        obj.window.after_cancel.assert_called_once_with("old")
+        obj.window.after.assert_called_once_with(8, obj.tick)
+        self.assertIs(obj.timer, obj.window.after.return_value)
+
+    def test_viewer_period_accounts_for_decode_and_idle(self):
+        self.assertEqual(viewer.refresh_delay(40, 0.1), 45)
+        self.assertEqual(viewer.refresh_delay(40, 3), 125)
+        self.assertEqual(viewer.refresh_delay(40, 10), 410)
+        self.assertEqual(viewer.refresh_delay(500, 1), 8)
+
+    def test_viewer_uses_temporary_file_or_png(self):
+        with tempfile.TemporaryDirectory() as directory:
+            if viewer.os.name == "nt":
+                with patch.object(viewer.ctypes, "windll") as win:
+                    mark = win.kernel32.SetFileAttributesW
+                    mark.return_value = 1
+                    path = viewer.frame_path(directory)
+                    self.assertTrue(path.is_file())
+                    self.assertEqual(path.suffix, ".ppm")
+                    mark.assert_called_once_with(str(path), 0x100)
+                    mark.return_value = 0
+                    self.assertEqual(viewer.frame_path(directory).suffix, ".png")
+            else:
+                self.assertEqual(viewer.frame_path(directory).suffix, ".png")
+
     def test_pause_and_wake_are_bound_to_same_process(self):
         live = {"pid": 11, "state": "running", "headless": True}
         with tempfile.TemporaryDirectory(dir=".") as root, \
