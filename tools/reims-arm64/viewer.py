@@ -13,12 +13,37 @@ import time
 import tkinter as tk
 
 
+def socket_name(spelling):
+    """Match reims-ctl's FNV-1a name for a Windows canonical directory."""
+    value = 0xcbf29ce484222325
+    for byte in spelling.encode('utf-8', 'surrogatepass'):
+        value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return f'{value:016x}.qmp'
+
+
+def socket_path(name):
+    endpoints = list(Path('tmp/reims-ctl').glob('*.qmp'))
+    if len(endpoints) == 1:
+        return endpoints[0]
+    # Stale sockets from a previous Windows boot can share this directory.
+    # Never pick the first or newest file and never unlink a socket here.
+    if endpoints and os.name == 'nt' and name and name == Path(name).name and name not in ('.', '..'):
+        matches = set()
+        root = Path.cwd().resolve()
+        for base in (root, root/'runs'):
+            folder = (base/name).resolve()
+            if folder.parent != base or not (folder/'vm.toml').is_file():
+                continue
+            wanted = socket_name('\\\\?\\' + str(folder))
+            matches.update(p for p in endpoints if p.name == wanted)
+        if len(matches) == 1:
+            return matches.pop()
+    raise ValueError('Expected one private QMP socket for this VM. Check status.')
+
+
 class Display:
     def __init__(self, name):
-        endpoints = list(Path("tmp/reims-ctl").glob("*.qmp"))
-        if len(endpoints) != 1:
-            raise ValueError("Expected one private QMP socket. Check status or use view.")
-        self.address = os.fsencode(endpoints[0].absolute())
+        self.address = os.fsencode(socket_path(name).absolute())
         if len(self.address) >= 108:
             raise ValueError("QMP path too long")
         if self.request("query-name").get("name") != name:

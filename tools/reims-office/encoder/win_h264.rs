@@ -7,7 +7,7 @@ pub(crate) fn requested() -> bool {
 }
 
 pub(crate) fn offers(display: &Display) -> Vec<EncoderSupport> {
-    if !requested() || !display.vendor().contains("D3D12 (AMD Radeon 780M Graphics)") {
+    if !display.office_fenced_780m() {
         return Vec::new();
     }
     encoder_support(display)

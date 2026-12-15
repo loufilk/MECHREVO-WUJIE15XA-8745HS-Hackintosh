@@ -11,6 +11,8 @@ VA_HASH = "34b7ba24def070aea664803bcda7403ca91dbab3a526e168a6c7ce58a3850482"
 ENC_HASH = "afb4f21c3d0126c8c578482e892f69e8fbcea021035506510c38c3419af36317"
 M2V = "be289d6d80ebe0f837402283ef1805ba4ab09677"
 M2V_HASH = "28bb1e456dc39261a31c2ea3e12c7cd8a75cda855ce3cda536911b487c1c463e"
+DISPLAY_HASH = "ae0849494a0d8dfbb09052258cd5fd9a89c9fe9f61bd7217b0c8919f277fa106"
+ACCELERATOR_HASH = "14937c2a68095e31d54149853abac1c5af76929c3c388e199d966faa9b282340"
 
 
 def verify(path, digest):
@@ -41,6 +43,72 @@ def unpack(archive, target, prefix, digest):
             tar.extract(item, target, filter="data")
 
 
+def video_changes(target):
+    base = target/'crates/reims-vgpu-video/src/vaapi/va'
+    display, accel = base/'display.rs', base/'encoder/accelerator.rs'
+    verify(display, DISPLAY_HASH)
+    verify(accel, ACCELERATOR_HASH)
+    change(display, [('    pub fn vendor(&self) -> &str {\n        &self.inner.vendor\n    }',
+                      '''    pub fn vendor(&self) -> &str {
+        &self.inner.vendor
+    }
+
+    /// The pinned VA-on-D3D12 build that waits for the input upload.
+    #[cfg(windows)]
+    pub fn office_fenced_780m(&self) -> bool {
+        self.vendor() == "Mesa Gallium driver 26.3.2 for D3D12 (AMD Radeon 780M Graphics) [office-fence-1]"
+            && std::env::var_os("REIMS_LAB_780M_H264").as_deref() == Some(std::ffi::OsStr::new("1"))
+    }''')])
+    change(accel, [
+        ('            KEPT.lock().push((self.display.path().to_owned(), session));',
+         '''            // The radeonsi VCN workaround holds one live session across encoders.
+            // On Windows that prevents the last-context teardown queue from draining.
+            // Release through the usual Session and Display teardown order on VA-on-12.
+            #[cfg(windows)]
+            if self.display.office_fenced_780m() {
+                return;
+            }
+            KEPT.lock().push((self.display.path().to_owned(), session));'''),
+        ('        if let Some(method) = self.forced_upload {',
+         '''        #[cfg(windows)]
+        if self.display.office_fenced_780m() {
+            uploader.force(UploadMethod::Derive);
+        }
+        if let Some(method) = self.forced_upload {'''),
+        ('    wait::wait_for(display, Work::Buffer(buffer), deadline, "an encode in time")?;',
+         '''    #[cfg(windows)]
+    let event = if display.office_fenced_780m() {
+        let remaining = deadline.saturating_duration_since(display.runtime().now());
+        let ns = remaining.as_nanos().min(32_000_000) as u64;
+        if ns >= 1_000_000 {
+            let status = display.wait_call_by(
+                deadline,
+                "the encoder completion event",
+                // SAFETY: this session owns the coded buffer. A late call keeps
+                // the session through Work::Calls and the normal stall path.
+                move |raw| unsafe { enc::vaSyncBuffer(raw, buffer, ns) },
+                |_, _| {},
+            )?;
+            if status == ffi::VA_STATUS_ERROR_TIMEDOUT {
+                false
+            } else {
+                check("vaSyncBuffer", status)?;
+                true
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    #[cfg(not(windows))]
+    let event = false;
+    if !event {
+        wait::wait_for(display, Work::Buffer(buffer), deadline, "an encode in time")?;
+    }'''),
+    ])
+
+
 def stage(archive, target, metal=None):
     unpack(archive, target, f"reims-vgpu-{REV}", TAR_HASH)
     if metal:
@@ -54,6 +122,7 @@ def stage(archive, target, metal=None):
     va, enc = gfx/"vaapi.rs", gfx/"vaapi/encode.rs"
     verify(va, VA_HASH)
     verify(enc, ENC_HASH)
+    video_changes(target)
     shutil.copyfile(Path(__file__).with_name("win_h264.rs"), gfx/"vaapi/win_h264.rs")
     shutil.copyfile(Path(__file__).with_name("win_h264_test.rs"),
                     gfx/"vaapi/encode/win_h264_test.rs")

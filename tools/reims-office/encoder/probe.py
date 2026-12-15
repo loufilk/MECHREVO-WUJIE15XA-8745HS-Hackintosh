@@ -10,10 +10,9 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
 from va_caps import probe
-from office26 import KIT
 
 
-def run(work,name,fine,annex=False):
+def run(work,name,fine,annex=False,log_path=None):
     if not re.fullmatch(r"[D-Zd-z]:", work.drive):
         raise ValueError("Choose a local data drive")
     if not re.fullmatch(r"[a-z0-9_-]+",name):
@@ -22,12 +21,12 @@ def run(work,name,fine,annex=False):
     source = root/"experimental/crates/reims-vgpu-video"
     if not (source/"Cargo.toml").is_file():
         raise ValueError("Stage the pinned source under office/experimental first")
-    log = (root/"office26/logs/qemu.log").read_bytes()
+    log = (log_path or root/"office26/logs/qemu.log").read_bytes()
     match = re.findall(rb"VA-API at the DXGI adapter of LUID 0x([0-9a-fA-F]{1,16}):",log)
     if not match:
         raise ValueError("Expected an existing 780M lab log")
-    print(probe(work)["driver"],flush=True)
-    bindir = work/"reims/chain"/KIT/"qemu/bin"
+    print(probe(work,studio=True,log=log_path)["driver"],flush=True)
+    bindir = work/"studio/chain/qemu/bin"
     env = os.environ | {"TEMP":str(root/"tmp"),"TMP":str(root/"tmp"),
                         "CARGO_HOME":str(work/"engine/cargo")}
     env.update(PATH=str(bindir)+os.pathsep+env["PATH"],REIMS_LAB_780M_H264="1",
@@ -67,9 +66,10 @@ def run(work,name,fine,annex=False):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name")
+    parser.add_argument("--log",type=Path,help="Current Windows boot's local Reims log")
     parser.add_argument("--work",type=Path,default=Path(r"D:\Reims-macOS27\work"))
     group=parser.add_mutually_exclusive_group()
     group.add_argument("--fine",action="store_true")
     group.add_argument("--annex",action="store_true",help="Test the full Reims host encoder and recovery")
     args=parser.parse_args()
-    run(args.work.resolve(strict=True),args.name,args.fine,args.annex)
+    run(args.work.resolve(strict=True),args.name,args.fine,args.annex,args.log)

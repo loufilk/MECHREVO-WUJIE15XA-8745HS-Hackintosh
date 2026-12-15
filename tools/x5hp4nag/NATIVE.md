@@ -29,3 +29,13 @@ python -B -m unittest discover -s tools/x5hp4nag
 ```
 
 真实固件可能以 60 Hz 或 120 Hz 点亮内屏。驱动用两秒的帧计数估算刷新率，读数无效时可能回退到 60 Hz。此轮未验证物理输出、显存分区、亮度、外接显示、面板自刷新、合盖唤醒或 27 原生驱动。不会向机器下发模拟寄存器，也不应据此强制高刷。
+
+## 核显拓扑、显存和显示输出模拟
+
+本机 Windows 的 PCI 标识为 `1002:1900`，修订 `BA`，子系统 `1D05:5008`。在固定的 [nullarc 拓扑表](https://github.com/luuumi-dev/nullarc/blob/e1bbe9d0bd872786c25cec5cfe0c41432ed5e4c7/src/amd/phx_topology.h) 中，这组标识走 780M 默认项，假设有 12 个 CU 和 4 个 RB。没有通过硬件测量实际启用数量。
+
+Windows 设备资源中有一个对齐的 256 MiB 窗口以及 2 MiB 和 512 KiB 两个较小窗口。显卡属性 `AdapterRAM` 为 512 MiB，不能据此认定 macOS 的 UMA 保留量或可调整 BAR 状态。`rdna_fixture.cpp` 取 512 MiB UMA、256 MiB 映射、64 MiB 扫描输出和 64 MiB TMR 做情景测试。[上游内存规划器](https://github.com/luuumi-dev/nullarc/blob/e1bbe9d0bd872786c25cec5cfe0c41432ed5e4c7/src/amd/rdna3_rebar_uma.cpp) 在此输入下给出 192 MiB 可见池和 192 MiB 高地址池。2560×1600 三个 32 位线性图像需要约 46.9 MiB，未计其他表面、对齐、压缩元数据、游标和固件占用。模拟结果不可作为安装参数。
+
+[独立 DCN 测试模块](https://github.com/luuumi-dev/nullarc/blob/e1bbe9d0bd872786c25cec5cfe0c41432ed5e4c7/src/amd/rdna3_dcn314_scanout.cpp) 默认 2720×1648 总时序和 537.9072 MHz。它与面板回调的 1694 行样例、本机的 1700 行均不同。该模块的类型没有同步极性字段。实测之前应保留固件点亮的模式，分别核对实际激活的输出路径、时序和显存布局。
+
+在带 Clang++ 和消毒器运行库的环境下运行 `python -B tools/x5hp4nag/rdna_replay.py D:\path\to\nullarc`。支持通过 `--edid` 指定本地图像描述文件。脚本校验 19 个源文件，使用临时目录构建，无需驱动和设备权限。本机 ASan 和 UBSan 下通过 6 组 CPU 模拟，覆盖队列计数器回绕、完成通知、拓扑、IP 发现与显存规划、模拟寄存器总线和本机双时序。所有设备调用都在模拟对象上，不能推断物理 GPU 已启动。

@@ -87,9 +87,11 @@ static void finish(Obj cb) {
 static void compute(Obj dev, Obj queue, Obj lib) {
     enum { COUNT=262144, TRIALS=12 };
     Obj err=NULL;
+    double pipe_start=ms();
     Obj pipe=M(Obj,Obj,Obj*)(dev,sel("newComputePipelineStateWithFunction:error:"),
                              fn(lib,"verify"),&err);
     require(pipe,err,"compute pipeline");
+    printf("compute_pipeline_ms=%.3f\n",ms()-pipe_start);
     Obj buffer=M(Obj,U,U)(dev,sel("newBufferWithLength:options:"),COUNT*sizeof(uint32_t),0);
     uint32_t *out=O(buffer,"contents");
     check(out!=NULL,"shared buffer");
@@ -149,12 +151,14 @@ static void draw(Obj dev, Obj queue, Obj lib) {
     PROP(view,"setWantsLayer:",signed char,1);
     SET(win,"makeKeyAndOrderFront:",NULL);
     PROP(app,"activateIgnoringOtherApps:",signed char,1);
+    double pipe_start=ms();
     Obj spec=O(cls("MTLRenderPipelineDescriptor"),"new"), err=NULL;
     SET(spec,"setVertexFunction:",fn(lib,"vert"));
     SET(spec,"setFragmentFunction:",fn(lib,"frag"));
     NUM(IDX(O(spec,"colorAttachments")),"setPixelFormat:",80);
     Obj pipe=M(Obj,Obj,Obj*)(dev,sel("newRenderPipelineStateWithDescriptor:error:"),spec,&err);
     require(pipe,err,"render pipeline");
+    printf("render_pipeline_ms=%.3f\n",ms()-pipe_start);
     Obj mode=str("kCFRunLoopDefaultMode"), past=O(cls("NSDate"),"distantPast");
     double frame[MAX_FRAMES], delta[MAX_FRAMES],gpu[MAX_FRAMES], prior=0, start=0;
     int n=0, nd=0, ng=0, late=0, presented=0;
@@ -222,6 +226,7 @@ static void draw(Obj dev, Obj queue, Obj lib) {
 }
 
 int main(int argc, char **argv) {
+    if (argc>3 || (argc>=2 && strcmp(argv[1],"compute") && strcmp(argv[1],"draw"))) return 1;
     setvbuf(stdout,NULL,_IONBF,0);
     char vers[96]={0}; size_t sz=sizeof(vers);
     if (!sysctlbyname("kern.osproductversion",vers,&sz,NULL,0)) printf("macOS %s\n",vers);
@@ -240,9 +245,16 @@ int main(int argc, char **argv) {
     Obj queue=require(O(dev,"newCommandQueue"),NULL,"queue");
     Obj err=NULL;
     double start=ms();
-    Obj lib=M(Obj,Obj,Obj,Obj*)(dev,sel("newLibraryWithSource:options:error:"),str(shader),NULL,&err);
+    Obj lib;
+    if(argc==3){
+        Obj url=M(Obj,Obj)(cls("NSURL"),sel("fileURLWithPath:"),str(argv[2]));
+        require(url,NULL,"library URL");
+        lib=M(Obj,Obj,Obj*)(dev,sel("newLibraryWithURL:error:"),url,&err);
+    }else{
+        lib=M(Obj,Obj,Obj,Obj*)(dev,sel("newLibraryWithSource:options:error:"),str(shader),NULL,&err);
+    }
     require(lib,err,"Metal library");
-    printf("shader_compile_ms=%.2f\n",ms()-start);
+    printf("%s=%.3f\n",argc==3 ? "library_load_ms" : "shader_compile_ms",ms()-start);
     if(argc<2 || strcmp(argv[1],"draw")) compute(dev,queue,lib);
     if(argc<2 || !strcmp(argv[1],"draw")) draw(dev,queue,lib);
     pool_pop(pool);

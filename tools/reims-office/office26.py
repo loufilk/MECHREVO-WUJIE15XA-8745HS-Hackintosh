@@ -13,12 +13,21 @@ import time
 import tomllib
 
 NAME = "office26"
+LABS = {"office": NAME, "golden": "golden27", "studio": "studio27"}
+STUDIO_CPU = "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check,x-avx512-xstate=off"
+IMG_SHA = '6af1800c6719cd3237d8f65dc90aed60e7869d63f819ef8659bf75b3a742a346'
 KIT = "reims-vgpu-2026-12-12.d06718d-windows-x86_64"
 QEMU = "qemu/bin/qemu-system-x86_64.exe"
 CTL = "bin/reims-ctl.exe"
 HASHES = {
     CTL: "3ab3d68dfca50379c5e0e686696754c6ec6289a8f2e99c9f82e140bf023712d6",
     QEMU: "aa5b6bae4e9a8584b68c85554fb1d66f496bb8c111078dd2c51d684d634015f8",
+}
+# The local build with only the opt-in 780M H.264 change. No patched disk
+# driver or headless refresh experiments in the installed engine.
+STUDIO_HASHES = {
+    QEMU: "e3f88df648a521ad2be89414a05e18bd46a32c6b4787e90aacb3073ded3a1f0c",
+    "qemu/bin/reims-vgpu-compile.exe": "a8d54d27b0f05167b94800d8625f9eab38423a3c5a6b47f3d9fe9acde60eee7c",
 }
 MIB = 1024**2
 TOOL = Path(__file__).resolve().parent
@@ -36,27 +45,41 @@ def local(root, relative):
     return path
 
 
-def paths(work, lab="office"):
+def verify_files(root, pins):
+    for binary, digest in pins.items():
+        with local(root, binary).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError(f"Unexpected build: {binary}")
+
+
+def paths(work, lab="office", *, video=False):
     work = work.resolve(strict=True)
     if not re.fullmatch(r"[D-Zd-z]:", work.drive):
         raise ValueError("Use a local data drive, e.g. D:")
-    if lab not in ("office", "golden"):
+    if lab not in LABS or (video and lab != "studio"):
         raise ValueError("Unexpected lab")
     root = local(work, lab)
     kit = local(work, "reims/chain/" + KIT)
-    for binary, digest in HASHES.items():
-        with local(kit, binary).open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
-                raise ValueError(f"Unexpected build: {binary}")
+    verify_files(kit, HASHES)
     env = os.environ.copy()
     for k in list(env):
-        if k.startswith("REIMS_CTL_"):
+        if k.startswith(("REIMS_CTL_", "REIMS_LAB_")) or (
+                lab == "studio" and k.startswith(("REIMS_VGPU_", "M2V_", "LIBVA_"))):
             del env[k]
     for key, rel in {"REIMS_CTL_CONFIG_DIR": "conf", "REIMS_CTL_DATA_DIR": "data",
                      "XDG_CACHE_HOME": "cache", "TEMP": "tmp", "TMP": "tmp"}.items():
         env[key] = str(local(root, rel))
-    env["REIMS_CTL_QEMU"] = str(kit/QEMU)
-    env["PATH"] = os.pathsep.join([str(kit/"bin"), str(kit/"qemu/bin"), env["PATH"]])
+    engine = kit
+    if video:
+        from va_caps import STUDIO_DLLS
+        engine = local(root, "chain")
+        verify_files(engine, STUDIO_HASHES)
+        verify_files(local(engine, "qemu/bin"), STUDIO_DLLS)
+        env["LIBVA_DRIVER_NAME"] = "vaon12"
+        env["LIBVA_DRIVERS_PATH"] = str(local(engine, "qemu/bin"))
+        env["REIMS_LAB_780M_H264"] = "1"
+    env["REIMS_CTL_QEMU"] = str(engine/QEMU)
+    env["PATH"] = os.pathsep.join([str(kit/"bin"), str(engine/"qemu/bin"), env["PATH"]])
     return root, kit/CTL, env
 
 
@@ -91,8 +114,11 @@ def validate(config, directory, name=NAME):
             name, "q35-x86_64", "reims-vgpu", "1002:1900"):
         raise ValueError("Expected the x86-64 Radeon 780M lab")
     q = config["q35"]
-    if name == "golden27" and config.get("network", {}).get("enabled") is not False:
+    if name in ("golden27", "studio27") and config.get("network", {}).get("enabled") is not False:
         raise ValueError("Golden Gate must remain offline")
+    if name == "studio27" and (q.get("cpu_model") != "Skylake-Client-noTSX-IBRS" or
+                               q.get("cpu_flags") != STUDIO_CPU):
+        raise ValueError("Unexpected HAO CPU profile")
     if q.get("installer"):
         raise ValueError("Installer attached. Finish installation and eject it before daily use.")
     if any(config.get(k) for k in ("extra_args", "env", "usb", "host_disks")):
@@ -103,8 +129,9 @@ def validate(config, directory, name=NAME):
                         (q["firmware_code"], "OVMF_CODE.fd"), (q["firmware_vars"], "OVMF_VARS.fd")]:
         if rel != target or not local(directory, rel).is_file():
             raise ValueError("Unexpected or missing lab disk")
-    if config["disk_format"] != "qcow2" or q["disk_controller"] != "nvme":
-        raise ValueError("Expected a qcow2 NVMe system disk")
+    controller = "virtio" if name == "studio27" else "nvme"
+    if config["disk_format"] != "qcow2" or q["disk_controller"] != controller:
+        raise ValueError(f"Expected a qcow2 system disk on {controller}")
 
 
 def verify_command(command, *, offline=False):
@@ -120,6 +147,48 @@ def verify_command(command, *, offline=False):
                  r"input-streams=[1-9]|in\.voices=[1-9]|hda-(?:duplex|micro)|id=audioin|"
                  r"cache=unsafe|id=installer,|\baccel=tcg\b", command, re.I):
         raise ValueError("Unexpected forwarding, unsafe disk settings or device")
+
+
+def verify_studio(command, engine, directory):
+    """Check the effective CPU setting after reims-ctl inserts its Zen 4 default."""
+    verify_command(command, offline=True)
+    flat = command.replace("\\\n", " ").replace("\\", "/").lower()
+    flat = re.sub(r"/+", "/", flat)
+    if not re.search(r"(?m)^exec [\"']?" + re.escape(engine.as_posix().lower()) + r"[\"']?\s", flat):
+        raise ValueError("Unexpected QEMU executable")
+    cpus = re.findall(r'''(?:^|\s)-cpu\s+(?:'([^']+)'|"([^"]+)"|(\S+))''', flat)
+    if len(cpus) != 1:
+        raise ValueError("Expected one CPU model")
+    cpu = ''.join(cpus[0])
+    if not (cpu.startswith("skylake-client-notsx-ibrs,") and cpu.endswith("," + STUDIO_CPU)):
+        raise ValueError("Expected the HAO CPU flags at the end of -cpu")
+    features = [v for v in cpu.split(',') if 'avx512' in v]
+    if features not in (["x-avx512-xstate=off"], ["x-avx512-xstate=on", "x-avx512-xstate=off"]):
+        raise ValueError("Unverified AVX-512 state or instruction set")
+    if flat.count("virtio-blk-pci,drive=disk,iothread=io0,addr=0x6") != 1:
+        raise ValueError("Unexpected disk controller for studio27")
+    if (flat.count("file=") != 5 or "-snapshot" in flat or "-blockdev" in flat or
+            any((directory / f).as_posix().lower() not in flat
+                for f in ("disk.qcow2", "opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd"))):
+        raise ValueError("Unexpected disk layout in studio27")
+
+
+def studio_disks(ctl, directory, env):
+    """Reject dependent or redirected disks on every cold start. No repair writes."""
+    kit = ctl.parent.parent
+    verify_files(kit, {'qemu/bin/qemu-img.exe': IMG_SHA})
+    img = kit/'qemu/bin/qemu-img.exe'
+    for name, size in [('disk.qcow2', 101*2**30), ('opencore.qcow2', 128*2**20)]:
+        path = local(directory, name)
+        if path != directory/name or path.stat().st_nlink != 1:
+            raise ValueError('Expected private disk files in studio27')
+        info = json.loads(subprocess.check_output(
+            [img, 'info', '-f', 'qcow2', '--output=json', path], env=env))
+        if (info['format'] != 'qcow2' or info['virtual-size'] != size or
+                'backing-filename' in info or 'full-backing-filename' in info or
+                info.get('dirty-flag') or info['format-specific']['data'].get('corrupt') or
+                info['format-specific']['data'].get('data-file')):
+            raise ValueError('Expected healthy standalone studio27 images. Inspect offline.')
 
 
 def start_flags(headless, silent):
@@ -154,13 +223,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=Path(r"D:\Reims-macOS27\work"))
     parser.add_argument("--silent", action="store_true", help="Cold-start without sound devices")
-    parser.add_argument("--golden", action="store_true", help="Select the separate x86-64 Golden Gate lab")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--golden", action="store_true", help="Select the original Golden Gate lab")
+    group.add_argument("--studio", action="store_true", help="Select the isolated Zen 4 and 780M test copy")
+    parser.add_argument("--stock-engine", action="store_true", help="Use the stock engine on studio27")
     parser.add_argument("action", choices=["status", "check", "open", "headless", "view", "stop"])
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Windows x64 is required")
-    name, lab, sibling = ("golden27", "golden", "office") if args.golden else (NAME, "office", "golden")
-    root, ctl, env = paths(args.work, lab)
+    if args.stock_engine and not args.studio:
+        parser.error("--stock-engine requires --studio")
+    lab = "studio" if args.studio else "golden" if args.golden else "office"
+    name = LABS[lab]
+    # Always allow status and a graceful shutdown using the fixed upstream ctl.
+    video = args.studio and not args.stock_engine and args.action in ("check", "headless", "open")
+    root, ctl, env = paths(args.work, lab, video=video)
     os.chdir(root)
     os.environ.update({k: env[k] for k in ("TMP","TEMP")})
     directory = local(root, name)
@@ -190,7 +267,7 @@ def main():
         return
     if row["state"] == "stopped" and not row.get("pid") and action != "view":
         validate(config, directory, name)
-        for group in (lab, sibling):
+        for group in LABS:
             other_root = local(root.parent, group)
             if not (other_root/"conf").is_dir():
                 continue
@@ -211,10 +288,16 @@ def main():
                 if arm["name"] == "arm27" and (arm["state"] != "stopped" or arm["pid"]):
                     raise ValueError("ARM lab is active. Shut it down normally first.")
         capacity(*resources(), shutil.disk_usage(root).free // MIB, config["memory_mib"])
-        flags = start_flags(action == "headless", args.silent)
-        verify_command(call("command", name, *flags, capture=True), offline=args.golden)
+        flags = start_flags(action == "headless", args.silent or args.studio)
+        if args.studio:
+            studio_disks(ctl, directory, env)
+        preview = call("command", name, *flags, capture=True)
+        if args.studio:
+            verify_studio(preview, Path(env["REIMS_CTL_QEMU"]), directory)
+        else:
+            verify_command(preview, offline=args.golden)
         if action == "check":
-            print("WHPX, NVMe, RAM and launch flags checked (no guest boot)")
+            print("WHPX,", config["q35"]["disk_controller"], "disk, RAM and launch flags checked (no guest boot)")
             return
         call("start", name, *flags)
         time.sleep(2)

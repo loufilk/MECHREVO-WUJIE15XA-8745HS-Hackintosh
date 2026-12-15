@@ -1,7 +1,11 @@
 import unittest
+from dataclasses import replace
+from pathlib import Path
+import tempfile
 from unittest.mock import Mock
 from postinstall import gpu_release_note
 from panel import decode_dtd, read_edid
+import rdna_replay
 
 
 def fixture():
@@ -19,6 +23,27 @@ def fixture():
 
 
 class PanelTests(unittest.TestCase):
+    def test_rdna_timing_inputs(self):
+        modes = read_edid(fixture())
+        self.assertEqual(rdna_replay.arguments(modes), ['277440000', '554880000'])
+        for field in [dict(v_total=1648), dict(v_front=3), dict(h_positive=False),
+                      dict(pixel_clock_hz=554880001), dict(width=2880)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                rdna_replay.arguments([replace(modes[0], **field), modes[1]])
+        for invalid in ([], [modes[0]], [modes[1], modes[1]]):
+            with self.assertRaises(ValueError):
+                rdna_replay.arguments(invalid)
+
+    def test_reject_different_native_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            target = folder / next(iter(rdna_replay.FILES))
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'unexpected source')
+            with self.assertRaises(ValueError):
+                rdna_replay.prepare(folder, folder / 'destination')
+            self.assertFalse((folder / 'destination').exists())
+
     def test_release_guard(self):
         z = Mock()
         files = {'install.sh': b'local.phxboot.plist', 'gpu/phxboot.sh': b'full.sh',
